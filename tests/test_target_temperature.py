@@ -105,3 +105,12 @@ async def test_auto_without_a_programme_read_shows_nothing(hass) -> None:
     unknown = timer(hass, setback=None, mode=UNKNOWN_TIMER, setpoint=20)
     assert unknown.target_temperature_c(at(6, 30)) == 20  # read as User Timer
     assert unknown.target_temperature_c() in (20, None)  # now: any time of day
+
+
+async def test_home_all_day_follows_its_own_programme(hass) -> None:
+    heater = timer(hass, setback=b"\x01\x08", mode="0102")
+    home: list[tuple[SchedulePeriod, ...] | None] = [None] * 7
+    home[THURSDAY] = (SchedulePeriod(time(6), time(22), 23),)
+    heater.schedules = {**heater.schedules, "home_all_day": home}
+
+    assert heater.target_temperature_c(at(10)) == 23

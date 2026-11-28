@@ -268,6 +268,8 @@ class FakeProxy:
         self.api_connected = True
         self.on_arm = None
         self.sees_heater = True
+        # A passive scanner hears advertisements but cannot hold a connection.
+        self.connectable = True
         self.fresh_mtu = 517
         self.rssi = -60
         self.entry_id = f"esphome_{source}"
@@ -306,6 +308,8 @@ class FakeBluetooth:
             "custom_components.dimplex_ble.config_flow.DISCOVERY_WINDOW", 0.05
         )
         self.callbacks: list[Any] = []
+        # (address, connectable) of every async_scanner_devices_by_address call.
+        self.address_lookups: list[tuple[str, bool]] = []
         monkeypatch.setattr(
             "homeassistant.components.bluetooth.async_scanner_by_source",
             self.scanner_by_source,
@@ -320,9 +324,8 @@ class FakeBluetooth:
         )
         monkeypatch.setattr(
             "homeassistant.components.bluetooth.async_current_scanners",
-            lambda hass: [proxy.scanner for proxy in self.proxies],
+            self.current_scanners,
         )
-        self.hass = hass
         loaded_entries = hass.config_entries.async_loaded_entries
         monkeypatch.setattr(
             hass.config_entries,
@@ -342,10 +345,19 @@ class FakeBluetooth:
         self.proxies.append(proxy)
         return proxy
 
+    def current_scanners(self, hass):
+        assert hass is self.hass, "bluetooth lookups need the running hass"
+        return [proxy.scanner for proxy in self.proxies]
+
     def scanner_by_source(self, hass, source):
+        assert hass is self.hass, "bluetooth lookups need the running hass"
         return next((p.scanner for p in self.proxies if p.source == source), None)
 
     def devices_by_address(self, hass, address, connectable=True):
+        assert hass is self.hass, "bluetooth lookups need the running hass"
+        self.address_lookups.append((address, connectable))
+        if address != address.upper():
+            return []  # habluetooth keys devices by the upper-case address
         return [
             SimpleNamespace(
                 scanner=p.scanner,
@@ -355,11 +367,12 @@ class FakeBluetooth:
                 advertisement=SimpleNamespace(rssi=p.rssi),
             )
             for p in self.proxies
-            if p.sees_heater
+            if p.sees_heater and (p.connectable or not connectable)
         ]
 
     def register_advertisement_callback(self, hass, callback, address):
         """habluetooth: fire on every advertisement from ``address``."""
+        assert hass is self.hass, "bluetooth lookups need the running hass"
         registration = (callback, address)
         self.callbacks.append(registration)
         # A heater no link holds advertises continuously: every proxy that

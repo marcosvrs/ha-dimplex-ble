@@ -89,6 +89,16 @@ async def test_500_w_for_an_hour_is_half_a_kwh(hass, fake_bt, clock) -> None:
     assert float(energy(hass).state) == pytest.approx(0.5)
 
 
+async def test_500_w_for_ten_hours_is_exactly_five_kwh(hass, fake_bt, clock) -> None:
+    heater(fake_bt)
+    await setup(hass)
+
+    clock.now += 36_000
+    await tick(hass)
+
+    assert energy(hass).state == "5.0"
+
+
 async def test_an_unreachable_heater_is_not_counted(hass, fake_bt, clock) -> None:
     proxy = heater(fake_bt)
     coordinator = await setup(hass)

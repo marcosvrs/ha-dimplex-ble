@@ -100,7 +100,6 @@ class _Candidate:
     source: str
     name: str
     rssi: int | None
-    slots: int | None
     free: int | None
     connections: int
     current: bool
@@ -212,7 +211,6 @@ def _survey_proxies(
                 source=source,
                 name=name,
                 rssi=None if rssi is None or rssi in _NO_RSSI else rssi,
-                slots=slots,
                 free=free,
                 connections=max(connected, pinned.get(source, 0)),
                 current=source == current,
@@ -610,9 +608,11 @@ class DimplexBleConfigFlow(ConfigFlow, domain=DOMAIN):
             unsub()
         # The callback runs before the manager records the advertisement.
         await asyncio.sleep(0)
+        # pragma: no mutate start
         _LOGGER.debug(
             "COMMISSION %s heard by %s of %s", address, sorted(heard), sorted(expected)
         )
+        # pragma: no mutate end
 
     def _start_pairing(self) -> ConfigFlowResult:
         """Start pairing target-only and wait for its first outcome."""

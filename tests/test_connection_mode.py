@@ -258,6 +258,56 @@ async def test_a_second_window_never_raises_twice(hass, fake_bt, caplog) -> None
     assert not ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
 
 
+async def test_a_repair_cleared_by_a_sighting_is_raised_again(
+    hass, fake_bt, caplog
+) -> None:
+    proxy = fake_bt.add()
+    monitor = StallMonitor(hass, "entry", "Heater", ADDRESS, PROXY)
+    caplog.set_level(logging.INFO, "custom_components.dimplex_ble")
+    monitor.async_link_lost(proxy.scanner)
+    await advance(hass, STALL_WINDOW + 1)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
+
+    monitor.async_heard()
+
+    assert not ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
+    [cleared] = [r for r in caplog.records if r.levelno == logging.INFO]
+    assert cleared.getMessage() == (
+        f"Heater {ADDRESS} responds again; repair cleared"
+    )
+
+    monitor.async_link_lost(proxy.scanner)
+    await advance(hass, 2 * STALL_WINDOW + 2)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
+    monitor.async_stop()
+
+
+async def test_a_sighting_at_the_start_of_the_silence_keeps_the_repair(
+    hass, fake_bt, monkeypatch
+) -> None:
+    """A retry that finds the heater last heard when the silence began."""
+    from custom_components.dimplex_ble import stall
+
+    proxy = fake_bt.add()
+    monkeypatch.setattr(stall, "monotonic", lambda: 110.0)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        "heater_stalled_entry",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="heater_stalled",
+    )
+    stall.silent_since(hass)["heater_stalled_entry"] = (100.0, proxy.scanner)
+    proxy.scanner.discovered_device_timestamps[ADDRESS] = 100.0
+    monitor = StallMonitor(hass, "entry", "Heater", ADDRESS, PROXY)
+
+    monitor.async_link_lost(proxy.scanner)
+
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
+    monitor.async_stop()
+
+
 # --- Feature B: connection mode option -------------------------------------
 
 

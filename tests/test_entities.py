@@ -13,8 +13,13 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.dimplex_ble.climate import DimplexClimate
-from custom_components.dimplex_ble.const import CONF_ADDRESS, CONF_PROXY_SOURCE, DOMAIN
+from custom_components.dimplex_ble.climate import TARGET_CHECK, DimplexClimate
+from custom_components.dimplex_ble.const import (
+    CONF_ADDRESS,
+    CONF_PROXY_SOURCE,
+    DOMAIN,
+    MANUFACTURER,
+)
 from custom_components.dimplex_ble.coordinator import DimplexCoordinator
 from custom_components.dimplex_ble.protocol import (
     PRESET_HOME_ALL_DAY,
@@ -142,6 +147,7 @@ def test_rule_entity_device_identity_is_stable_and_does_not_expose_proxy(hass):
     assert entity.device_info["identifiers"] == {(DOMAIN, "aa:bb:cc:dd:ee:20")}
     assert entity.device_info["connections"] == {("bluetooth", "aa:bb:cc:dd:ee:20")}
     assert entity.device_info["name"] == "Dimplex Heater 1"
+    assert entity.device_info["manufacturer"] == MANUFACTURER == "Dimplex"
     assert entity.device_info["model"] == "PLX050E Series C"
     assert entity.device_info["model_id"] == "PLX050E"
     assert entity.device_info["sw_version"] == "UI 1.7 / RF 5"
@@ -407,8 +413,34 @@ async def test_rule_climate_rejects_unsupported_hvac_mode(hass) -> None:
     with pytest.raises(ServiceValidationError) as err:
         await DimplexClimate(coordinator).async_set_hvac_mode(HVACMode.COOL)
 
+    assert err.value.translation_domain == DOMAIN
     assert err.value.translation_key == "invalid_hvac_mode"
     client.async_write_raw.assert_not_awaited()
+
+
+async def test_rule_climate_heat_from_auto_writes_manual(hass) -> None:
+    _, coordinator = make_coordinator(hass, data=snapshot(mode_hex="010300000000"))
+    coordinator.async_set_heating_mode = AsyncMock()
+
+    await DimplexClimate(coordinator).async_set_hvac_mode(HVACMode.HEAT)
+
+    coordinator.async_set_heating_mode.assert_awaited_once_with(
+        encode_preset_mode(PRESET_MANUAL)
+    )
+
+
+async def test_rule_climate_setup_adds_the_heater_entity(hass) -> None:
+    from custom_components.dimplex_ble.climate import async_setup_entry
+
+    entry, coordinator = make_coordinator(hass, data=snapshot())
+    entry.runtime_data = coordinator
+    added = []
+
+    await async_setup_entry(hass, entry, added.extend)
+
+    [entity] = added
+    assert isinstance(entity, DimplexClimate)
+    assert entity.coordinator is coordinator
 
 
 async def test_rule_climate_does_not_rewrite_current_hvac_mode(hass) -> None:
@@ -481,6 +513,7 @@ async def test_rule_climate_sets_temperature_only_in_heat(
     with pytest.raises(ServiceValidationError) as err:
         await DimplexClimate(coordinator).async_set_temperature(**kwargs)
 
+    assert err.value.translation_domain == DOMAIN
     assert err.value.translation_key == "temperature_needs_heat"
     client.async_write_raw.assert_not_awaited()
 
@@ -632,7 +665,7 @@ async def test_rule_climate_starts_the_minute_check_when_added(hass) -> None:
         await entity.async_added_to_hass()
 
     assert entity._shown_target == 8.0
-    assert track.call_args.args[1] == entity._async_check_target
+    assert track.call_args.args == (hass, entity._async_check_target, TARGET_CHECK)
     for remove in entity._on_remove or []:
         remove()
 

@@ -381,6 +381,7 @@ async def test_advance_switch_refuses_outside_timer_presets(
     with pytest.raises(ServiceValidationError) as err:
         await DimplexAdvanceSwitch(coordinator).async_turn_on()
 
+    assert err.value.translation_domain == DOMAIN
     assert err.value.translation_key == "advance_requires_timer"
     client.async_write_raw.assert_not_awaited()
 

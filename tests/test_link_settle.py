@@ -71,6 +71,17 @@ async def test_no_wait_after_the_settle_time(hass, fake_bt, clock) -> None:
     assert clock.sleeps == []
 
 
+async def test_less_than_a_second_left_is_still_waited(hass, fake_bt, clock) -> None:
+    fake_bt.add()
+    link = make_link(hass)
+    await link.async_snapshot()
+    clock.now += 9.5
+
+    await link.async_snapshot()
+
+    assert clock.sleeps == [pytest.approx(0.5)]
+
+
 async def test_heater_initiated_link_down_counts(hass, fake_bt, clock) -> None:
     proxy = fake_bt.add()
     link = HeaterLink(hass, ADDRESS.lower(), PROXY, PIN)

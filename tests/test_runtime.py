@@ -9,19 +9,23 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from conftest import ADDRESS, PIN, PROXY, FakeProxy, pair_failure
+from conftest import ADDRESS, PIN, PROXY, FakeProxy, add_settings, pair_failure
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import EVENT_CALL_SERVICE, EVENT_HOMEASSISTANT_STOP
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
 
-from custom_components.dimplex_ble import async_remove_config_entry_device
+from custom_components.dimplex_ble import (
+    async_remove_config_entry_device,
+    async_remove_entry,
+)
 from custom_components.dimplex_ble.const import (
     CONF_ADDRESS,
     CONF_PASSKEY,
@@ -32,8 +36,13 @@ from custom_components.dimplex_ble.coordinator import DimplexCoordinator
 from custom_components.dimplex_ble.diagnostics import (
     async_get_config_entry_diagnostics,
 )
-from custom_components.dimplex_ble.errors import HeaterAuthError
+from custom_components.dimplex_ble.errors import (
+    HeaterAuthError,
+    HeaterUnavailableError,
+)
 from custom_components.dimplex_ble.protocol import SOUND
+from custom_components.dimplex_ble.schedule_keeper import pending_issue_id
+from custom_components.dimplex_ble.stall import silent_since, stall_issue_id
 
 # The climate entity uses the native_* climate API of HA 2026.11; the pinned test
 # harness (HA 2026.10) cannot add it, so availability is observed on the select.
@@ -112,6 +121,36 @@ async def test_unavailable_heater_retries_setup_without_connecting(
 
     assert entry.state is ConfigEntryState.SETUP_RETRY
     assert proxy.events == []
+    # The device is registered before the first refresh: a retrying entry
+    # still offers its name and area.
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, ADDRESS.lower()), entry.entry_id
+    )
+    assert device is not None
+    assert device.identifiers == {(DOMAIN, ADDRESS.lower())}
+    assert device.connections == {(dr.CONNECTION_BLUETOOTH, ADDRESS.lower())}
+    assert device.manufacturer == "Dimplex"
+    assert device.name == entry.title
+
+
+async def test_a_reload_names_the_device_after_the_current_title(
+    hass, fake_bt
+) -> None:
+    """Codex review: the first setup alone can't show a lost or stale name."""
+    proxy = fake_bt.add()
+    proxy.sees_heater = False
+    entry = make_entry(hass)
+    await setup(hass, entry)
+
+    hass.config_entries.async_update_entry(entry, title="Bedroom heater")
+    assert await hass.config_entries.async_reload(entry.entry_id) is False
+    await hass.async_block_till_done()
+
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, ADDRESS.lower()), entry.entry_id
+    )
+    assert device is not None
+    assert device.name == "Bedroom heater"
 
 
 async def test_rejected_pin_at_setup_starts_reauth(hass, fake_bt) -> None:
@@ -182,7 +221,10 @@ async def test_only_misses_in_a_row_make_the_heater_unavailable(
     with caplog.at_level(logging.DEBUG):
         await coordinator.async_refresh()
     assert coordinator.last_update_success and coordinator.data is kept
-    assert "POLL_MISSED" in caplog.text
+    assert (
+        f"POLL_MISSED {coordinator.link.address} kept last state: "
+        "The pinned proxy does not see the heater"
+    ) in [record.getMessage() for record in caplog.records]
 
     proxy.sees_heater = True  # a good poll resets the count
     await coordinator.async_refresh()
@@ -283,10 +325,17 @@ async def test_home_assistant_stop_closes_the_link(hass, fake_bt) -> None:
     entry = make_entry(hass)
     await setup(hass, entry)
 
+    link = entry.runtime_data.link
+    hass.bus.async_fire("some_other_event")
+    await hass.async_block_till_done()
+    await link.async_write(SOUND, b"\x01\x00\x00")  # still open
+
     hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
     await hass.async_block_till_done()
 
     assert proxy.events[-1] == "disconnect"
+    with pytest.raises(HeaterUnavailableError):
+        await link.async_write(SOUND, b"\x01\x00\x00")
 
 
 async def test_sound_is_read_on_its_own_slow_schedule(hass, fake_bt) -> None:
@@ -329,7 +378,14 @@ async def test_diagnostics_redact_the_pin_and_addresses(hass, fake_bt) -> None:
         "clock_offset_s": None,  # this heater has no clock characteristic
     }
     assert result["coordinator"]["last_exception"] is None
+    assert result["coordinator"]["last_update_success"] is True
     assert result["coordinator"]["data"]["setpoint_c"] == 21
+    assert result["entry"] == {
+        CONF_ADDRESS: "**REDACTED**",
+        CONF_PROXY_SOURCE: "**REDACTED**",
+        CONF_PASSKEY: "**REDACTED**",
+        "address_type": 0,
+    }
 
 
 async def test_diagnostics_before_the_first_snapshot(hass, fake_bt) -> None:
@@ -434,3 +490,37 @@ async def test_only_the_climate_entity_appears_on_dashboards(hass, fake_bt) -> N
         if e.entity_category is None
     }
     assert uncategorized <= {"climate"}
+
+
+async def test_the_dimplex_settings_entry_unloads(hass) -> None:
+    entry = add_settings(hass)
+    assert await setup(hass, entry)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_removing_an_entry_drops_its_repairs_and_backup(
+    hass, hass_storage
+) -> None:
+    entry = make_entry(hass)
+    stall_id = stall_issue_id(entry.entry_id)
+    pending_id = pending_issue_id(entry.entry_id)
+    silent_since(hass)[stall_id] = (1.0, None)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        pending_id,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="schedule_pending",
+    )
+    storage_key = f"{DOMAIN}.{entry.entry_id}.schedules"
+    hass_storage[storage_key] = {"version": 1, "key": storage_key, "data": {}}
+
+    await async_remove_entry(hass, entry)
+
+    assert stall_id not in silent_since(hass)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, pending_id) is None
+    assert storage_key not in hass_storage
+    await async_remove_entry(hass, entry)  # nothing left: still fine
