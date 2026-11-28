@@ -11,8 +11,89 @@ STATS_PATH = Path("mutants/mutmut-cicd-stats.json")
 
 EQUIVALENT_MUTANTS = frozenset(
     {
-        "custom_components.dimplex_ble.protocol.x_parse_snapshot__mutmut_15",
-        "custom_components.dimplex_ble.protocol.x_parse_snapshot__mutmut_34",
+        # A flag set to None instead of False is only ever tested for truth.
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ__init____mutmut_1",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ__init____mutmut_2",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ__init____mutmut_6",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ__init____mutmut_8",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ__init____mutmut_10",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ__init____mutmut_11",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_heater__mutmut_9",
+        "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_32",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_41",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_update_data__mutmut_19",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_apply_settings__mutmut_1",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_apply_pending__mutmut_22",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁasync_set_heating_mode__mutmut_28",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁasync_write_setting__mutmut_3",
+        "custom_components.dimplex_ble.firmware.xǁDimplexAccountǁ__init____mutmut_5",
+        "custom_components.dimplex_ble.link.x__await_to_end__mutmut_1",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_18",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_21",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_release_responder__mutmut_1",
+        "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁnote_read__mutmut_9",
+        "custom_components.dimplex_ble.stall.xǁStallMonitorǁ__init____mutmut_18",
+        "custom_components.dimplex_ble.stall.xǁStallMonitorǁ_clear_repair__mutmut_1",
+        # An initial value every path overwrites before reading it.
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_12",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_13",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_17",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_snapshot__mutmut_3",
+        # HA fills a missing step_id with the running step, and a reauth form's name
+        # with the entry title: the same values.
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_user__mutmut_3",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_user__mutmut_5",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_settings__mutmut_23",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_settings__mutmut_27",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_reconfigure__mutmut_8",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pin_ready__mutmut_1",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ_show_pin_form__mutmut_1",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ_show_pin_form__mutmut_5",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexOptionsFlowǁasync_step_init__mutmut_23",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexOptionsFlowǁasync_step_init__mutmut_27",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_reauth__mutmut_8",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_reauth__mutmut_11",
+        # A dropped argument equal to the API default (connectable=True, step=1,
+        # a Store version async_remove never reads).
+        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_25",
+        "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_26",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁroute__mutmut_14",
+        "custom_components.dimplex_ble.x_async_remove_entry__mutmut_21",
+        # The pairing step runs only after _start_pairing set what the assert
+        # checks; a repeat progress screen keeps the first screen's waiter.
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pairing__mutmut_2",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pairing__mutmut_3",
+        "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pairing__mutmut_8",
+        # Counts compared only with BUSY_CONNECTIONS (2) or <= 0, and an RSSI
+        # sentinel no reading lies next to: the comparison gives the same result.
+        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_52",
+        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_66",
+        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_94",
+        "custom_components.dimplex_ble.config_flow.xǁ_Candidateǁsort_key__mutmut_5",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_away_target__mutmut_8",
+        # Codec names ignore case: "ASCII" decodes as "ascii".
+        "custom_components.dimplex_ble.ota.x_enter_frame__mutmut_8",
+        "custom_components.dimplex_ble.protocol.x_parse_snapshot__mutmut_13",
+        "custom_components.dimplex_ble.protocol.x_parse_snapshot__mutmut_30",
+        # Whole-minute clocks: an offset is a multiple of 60 s, and a float error of
+        # exactly 1e-6 tenths can't come from a 0.1 degC step.
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_check_clock__mutmut_29",
+        "custom_components.dimplex_ble.protocol.x_encode_temperature_offset__mutmut_20",
+        # Firmware file names: every changed default fails the EP#### pattern the
+        # same way, and split's limit doesn't change its first part.
+        "custom_components.dimplex_ble.ota.x_load_release__mutmut_29",
+        "custom_components.dimplex_ble.ota.x_load_release__mutmut_31",
+        "custom_components.dimplex_ble.ota.x_load_release__mutmut_34",
+        "custom_components.dimplex_ble.ota.x_load_release__mutmut_66",
+        "custom_components.dimplex_ble.ota.x_load_release__mutmut_69",
+        # A base64 SHA-256 digest never ends in X, so stripping "XX=XX" strips "=".
+        "custom_components.dimplex_ble.cloud.x__pkce__mutmut_9",
+        # end == start is the empty-slot filler, skipped before this check.
+        "custom_components.dimplex_ble.protocol.x_parse_schedule_day__mutmut_33",
+        # Popping a day only after removing it, and a private hass.data key every
+        # read and write share.
+        "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁdrop__mutmut_13",
+        "custom_components.dimplex_ble.stall.x_silent_since__mutmut_2",
     }
 )
 _SURVIVED_MUTANT_PATTERN = re.compile(r"^[ \t]*(\S+): survived$", re.MULTILINE)
@@ -39,7 +120,9 @@ def calculate_mutation_score(
     denominator = stats["total"] - len(surviving_mutants)
     if denominator <= 0:
         raise ValueError("Mutation score unavailable: no scored mutants")
-    return denominator, 100 * stats["killed"] / denominator
+    # A mutant that makes the tests hang was caught, as mutmut counts it.
+    caught = stats["killed"] + stats["timeout"]
+    return denominator, 100 * caught / denominator
 
 
 def main() -> int:
@@ -73,7 +156,8 @@ def main() -> int:
         return 1
 
     print(
-        f"Mutation score: {stats['killed']}/{scored_total} = {score:.2f}% "
+        f"Mutation score: {stats['killed'] + stats['timeout']}/{scored_total} "
+        f"= {score:.2f}% "
         f"({len(surviving_mutants)} equivalent mutants excluded; "
         f"required {THRESHOLD:.2f}%)"
     )

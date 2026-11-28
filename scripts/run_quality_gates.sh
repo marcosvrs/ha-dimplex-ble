@@ -12,17 +12,10 @@ fi
   --cov-report=term-missing \
   --cov-report=json:coverage.json
 .venv/bin/python scripts/check_function_coverage.py coverage.json
-if [[ "${SKIP_MUTATION:-0}" == "1" ]]; then
-    if [[ "${REQUIRE_MUTATION_SCORE:-0}" == "1" ]]; then
-        echo "SKIP_MUTATION=1 can't be combined with REQUIRE_MUTATION_SCORE=1." >&2
-        exit 1
-    fi
-    echo "Mutation testing skipped (SKIP_MUTATION=1); it runs on main." >&2
-    exit 0
-fi
 # A stale mutants/ copy made mutmut test old code with new tests (every run
 # failed with "failed to collect stats", November 2026): always start fresh.
 rm -rf mutants
+# Exit code 1 means surviving mutants: the score check below decides.
 if .venv/bin/mutmut run; then
     :
 else
@@ -31,8 +24,4 @@ else
         exit "$mutation_status"
     fi
 fi
-if [[ "${REQUIRE_MUTATION_SCORE:-0}" == "1" ]]; then
-    .venv/bin/python scripts/check_mutation_score.py
-elif ! .venv/bin/python scripts/check_mutation_score.py; then
-    echo "Mutation score is advisory; set REQUIRE_MUTATION_SCORE=1 to enforce it." >&2
-fi
+.venv/bin/python scripts/check_mutation_score.py

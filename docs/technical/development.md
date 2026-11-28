@@ -48,24 +48,26 @@ The first command fails when any file in the integration needs reformatting. The
 - **pre-commit on all files**: `check-json`, `check-yaml --unsafe` (so ESPHome tags such as `!secret` and `!lambda` pass the syntax check), `check-merge-conflict`, `detect-private-key`, `ruff check` and strict mypy
 - **pytest with coverage**: fails below 100% line coverage of `custom_components/dimplex_ble` (`fail_under = 100`, branch coverage off) and writes `coverage.json`
 - **Function coverage**: [`scripts/check_function_coverage.py`](../../scripts/check_function_coverage.py) fails unless every function in the integration ran at least once
-- **mutmut**: runs mutation testing over the integration; an exit code of 1 (surviving mutants) does not stop the script
-- **Mutation score**: [`scripts/check_mutation_score.py`](../../scripts/check_mutation_score.py) requires 99% killed mutants, excluding two confirmed equivalent mutants
+- **mutmut**: deletes `mutants/`, then runs mutation testing over the integration; an exit code of 1 (surviving mutants) does not stop the script
+- **Mutation score**: [`scripts/check_mutation_score.py`](../../scripts/check_mutation_score.py) fails below 99% caught mutants (killed or timed out), excluding the confirmed equivalent mutants it lists
 
 The Ruff rules are `E`, `F`, `I`, `UP`, `B` and `ASYNC`, with line length 88 and `E501` ignored. mypy runs in strict mode on `custom_components/dimplex_ble` only, for Python 3.14. The full-gate hook has the `pre-push` stage, so `pre-commit run --all-files` does not call the gate script recursively.
 
-### Mutation testing is advisory
+### Mutation testing
 
-CI runs mutation testing only on pushes to `main`: pull requests set `SKIP_MUTATION=1`, which skips mutmut and the score check (the pre-push hook still runs both). The mutation score only warns unless `REQUIRE_MUTATION_SCORE=1` is set. The script prints "Mutation score is advisory" when the score is below the threshold. A new surviving mutant that is not in the equivalent list also makes the score check fail, so read its output.
+Every run enforces the mutation score, in CI on pull requests and on `main`, and in the pre-push hook. The score check also fails on any surviving mutant that is not in its equivalent list, so a new survivor needs a test, or a one-line reason in that list when no input can tell it from the original.
+
+To test one module while writing tests, run mutmut on it alone:
 
 ```bash
-REQUIRE_MUTATION_SCORE=1 bash scripts/run_quality_gates.sh
+rm -rf mutants
+.venv/bin/mutmut run "custom_components.dimplex_ble.protocol.*"
+.venv/bin/mutmut results
 ```
-
-This command makes the mutation threshold a hard failure, as it would be if CI enforced it.
 
 ### The mutmut cache
 
-mutmut keeps its mutants and results in `mutants/`, which git ignores, and reuses them on the next run. The `[tool.mutmut]` table in `pyproject.toml` decides when cached results are discarded. A change to any `tests/*.py` file invalidates them (`cache_invalidation_files`), and `on_dependency_change = "rerun"` retests mutants whose dependencies changed. Delete `mutants/` to force a clean run. `process_isolation = "forkserver"` avoids an interpreter shutdown crash that made `mutmut run` exit with 139 ([ledger](research/investigation-2026-11-24/ledger.md)).
+mutmut keeps its mutants and results in `mutants/`, which git ignores. The gate script deletes it before every run, because a stale copy made mutmut test old code with new tests. Between your own runs, the `[tool.mutmut]` table in `pyproject.toml` decides when cached results are discarded: a change to any `tests/*.py` file invalidates them (`cache_invalidation_files`), and `on_dependency_change = "rerun"` retests mutants whose dependencies changed. `process_isolation = "forkserver"` avoids an interpreter shutdown crash that made `mutmut run` exit with 139 ([ledger](research/investigation-2026-11-24/ledger.md)).
 
 ### Jobs that cannot run locally
 
