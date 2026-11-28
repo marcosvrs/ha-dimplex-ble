@@ -173,6 +173,7 @@ def climate(hass, *, minutes=0, mode_hex="040000000000", boost_temperature=22, *
     coordinator.async_start_boost = AsyncMock()
     coordinator.async_set_heating_mode = AsyncMock()
     coordinator.async_write = AsyncMock()
+    coordinator.async_request_refresh = AsyncMock()
     coordinator.async_set_away_mode = AsyncMock()
     return coordinator, DimplexClimate(coordinator)
 
@@ -218,8 +219,9 @@ async def test_boost_from_a_timer_programme_stays_auto_with_a_target(hass) -> No
     assert entity.supported_features & ClimateEntityFeature.TARGET_TEMPERATURE
     assert entity.native_target_temperature == 21
 
+    coordinator.link.async_write = AsyncMock()
     await entity.async_set_temperature(temperature=23)
-    coordinator.async_write.assert_awaited_once()
+    coordinator.link.async_write.assert_awaited_once()  # the setpoint, in Boost
     with pytest.raises(ServiceValidationError):
         await entity.async_set_temperature(temperature=23, hvac_mode=HVACMode.HEAT)
 
@@ -366,12 +368,12 @@ async def test_in_away_the_target_is_the_away_temperature(hass) -> None:
     coordinator, entity = climate(
         hass, mode_hex="010500000000", away_active=True, away_target_temperature_c=10
     )
-    coordinator.async_set_away_temperature = AsyncMock()
+    coordinator._async_write_away_temperature = AsyncMock()
 
     assert entity.native_target_temperature == 10
     await entity.async_set_temperature(temperature=12)
 
-    coordinator.async_set_away_temperature.assert_awaited_once_with(12.0)
+    coordinator._async_write_away_temperature.assert_awaited_once_with(12)
     coordinator.async_write.assert_not_awaited()
 
 

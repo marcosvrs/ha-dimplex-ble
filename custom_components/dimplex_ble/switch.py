@@ -7,10 +7,8 @@ from typing import ClassVar
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN
 from .coordinator import DimplexConfigEntry
 from .entity import DimplexEntity
 from .protocol import (
@@ -19,9 +17,7 @@ from .protocol import (
     PREEMPTIVE_HEATING,
     SETBACK,
     SOUND,
-    TIMER_MODE_KEYS,
     GattAddress,
-    heating_mode_of,
     parse_setback,
     parse_sound_enabled,
 )
@@ -133,9 +129,11 @@ class _DimplexBooleanSettingSwitch(DimplexEntity, SwitchEntity):
         return data is not None and getattr(data, self._snapshot_attribute) is True
 
     async def _async_set_setting(self, enabled: bool) -> None:
-        """Write the setting and refresh its device readback."""
+        """Show and write the setting; the next poll reads it back."""
         await self.coordinator.async_write(
-            self._setting_address, bytes((int(enabled),))
+            self._setting_address,
+            bytes((int(enabled),)),
+            show={self._snapshot_attribute: enabled},
         )
 
     async def async_turn_on(self, **kwargs: object) -> None:
@@ -178,13 +176,6 @@ class DimplexAdvanceSwitch(_DimplexBooleanSettingSwitch):
     _setting_address = ADVANCE_HEATING
     _snapshot_attribute = "advance_active"
 
-    async def async_turn_on(self, **kwargs: object) -> None:
-        """Start Advance; the heater supports it only in a timer preset."""
-        del kwargs
-        data = self.coordinator.data
-        mode = heating_mode_of(data.operating_mode_hex) if data is not None else None
-        if data is None or data.away_active or mode not in TIMER_MODE_KEYS:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="advance_requires_timer"
-            )
-        await self._async_set_setting(True)
+    async def _async_set_setting(self, enabled: bool) -> None:
+        """Start Advance only in a timer preset; checked by the coordinator."""
+        await self.coordinator.async_set_advance(enabled)

@@ -34,10 +34,8 @@ from .protocol import (
     PRESET_MANUAL,
     PRESET_OUT_ALL_DAY,
     PRESET_USER_TIMER,
-    SETPOINT,
     TIMER_MODE_KEYS,
     encode_preset_mode,
-    encode_setpoint,
     heating_mode_of,
 )
 
@@ -301,7 +299,7 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
         )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Write a whole-degree Celsius target and wait for panel heater readback."""
+        """Show and write a whole-degree Celsius target where the heater holds it."""
         requested_mode = kwargs.get(ATTR_HVAC_MODE)
         # During Boost the target is Boost's temperature, in either mode.
         allowed = self.hvac_mode if self._boosting else HVACMode.HEAT
@@ -311,19 +309,12 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
                 translation_key="temperature_needs_heat",
             )
 
-        requested = kwargs.get(ATTR_TEMPERATURE)
-        if self.hvac_mode == HVACMode.AUTO and not self._boosting:
-            await self.coordinator.async_set_manual_temperature(requested)
-            return
-        if self.preset_mode == PRESET_AWAY and isinstance(requested, (int, float)):
-            # The target shown in Away is the Away temperature (7-18 degC).
-            await self.coordinator.async_set_away_temperature(float(requested))
-            return
-        temperature_c = self.coordinator.check_setpoint(requested)
-        await self.coordinator.async_write(SETPOINT, encode_setpoint(temperature_c))
+        # Where the target goes (setpoint, Away or Manual) is decided by the
+        # coordinator once mode changes still on their way have settled.
+        await self.coordinator.async_set_target(kwargs.get(ATTR_TEMPERATURE))
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        """Write a verified operating preset and wait for panel heater readback."""
+        """Show and write a verified operating preset."""
         # HA checks the preset against the active mode's list before this call.
         if preset_mode not in PRESET_MODES:
             raise ServiceValidationError(

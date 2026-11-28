@@ -546,7 +546,7 @@ async def test_rule_climate_auto_to_manual_is_one_link_operation(hass) -> None:
     from custom_components.dimplex_ble.errors import HeaterUnavailableError
 
     _, coordinator = make_coordinator(hass, data=snapshot(mode_hex="010300000000"))
-    coordinator.async_request_refresh = AsyncMock()
+    coordinator.async_refresh = AsyncMock()
     coordinator.link.async_write_many = AsyncMock(
         side_effect=HeaterUnavailableError("dropped")
     )
@@ -561,7 +561,7 @@ async def test_rule_climate_auto_to_manual_is_one_link_operation(hass) -> None:
         )
     )
     # Manual may have been written before the drop: show the heater's state.
-    coordinator.async_request_refresh.assert_awaited_once()
+    coordinator.async_refresh.assert_awaited_once()
 
 
 async def test_rule_climate_a_failed_setpoint_after_manual_is_shown(hass) -> None:
@@ -574,33 +574,34 @@ async def test_rule_climate_a_failed_setpoint_after_manual_is_shown(hass) -> Non
     _, coordinator = make_coordinator(
         hass, data=snapshot(mode_hex="010300000000"), client=client
     )
-    coordinator.async_request_refresh = AsyncMock()
+    coordinator.async_refresh = AsyncMock()
 
     with pytest.raises(HomeAssistantError):
         await DimplexClimate(coordinator).async_set_temperature(temperature=22)
 
     assert client.async_write_raw.await_args_list[0].args[:2] == (0, 0x1001)
-    coordinator.async_request_refresh.assert_awaited_once()
+    coordinator.async_refresh.assert_awaited_once()
 
 
 async def test_rule_climate_auto_to_manual_waits_for_away_changes(hass) -> None:
-    """Codex review: Away started meanwhile must not be overwritten by Manual."""
-    client = SimpleNamespace(async_write_raw=AsyncMock())
-    _, coordinator = make_coordinator(
-        hass, data=snapshot(mode_hex="010300000000"), client=client
-    )
+    """Codex review: Away started meanwhile must not be overwritten by Manual.
+
+    The target is routed once the Away lock is free, so it goes to Away.
+    """
+    _, coordinator = make_coordinator(hass, data=snapshot(mode_hex="010300000000"))
     coordinator.async_request_refresh = AsyncMock()
+    coordinator._async_write_manual = AsyncMock()
+    coordinator._async_write_away_temperature = AsyncMock()
     entity = DimplexClimate(coordinator)
 
     async with coordinator._away_lock:
-        task = hass.async_create_task(entity.async_set_temperature(temperature=22))
+        task = hass.async_create_task(entity.async_set_temperature(temperature=12))
         await asyncio.sleep(0)
         coordinator.data = snapshot(mode_hex="010300000000", away_active=True)
-    with pytest.raises(HomeAssistantError) as err:
-        await task
+    await task
 
-    assert err.value.translation_key == "mode_changed"
-    client.async_write_raw.assert_not_awaited()
+    coordinator._async_write_away_temperature.assert_awaited_once_with(12)
+    coordinator._async_write_manual.assert_not_awaited()
 
 
 async def test_rule_climate_auto_shows_the_timer_temperature(hass) -> None:

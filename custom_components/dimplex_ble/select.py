@@ -43,12 +43,13 @@ class DimplexDisplayUnitSelect(DimplexEntity, SelectEntity):
         return DISPLAY_UNIT_OPTIONS[data.display_unit]
 
     async def async_select_option(self, option: str) -> None:
-        """Write the selected display unit and refresh from readback."""
+        """Show and write the selected display unit."""
         if option not in DISPLAY_UNIT_OPTIONS:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="invalid_temperature_unit",
             )
+        unit = DISPLAY_UNIT_OPTIONS.index(option)
         await self.coordinator.async_write(
-            DISPLAY_UNIT, bytes((DISPLAY_UNIT_OPTIONS.index(option),))
+            DISPLAY_UNIT, bytes((unit,)), show={"display_unit": unit}
         )
