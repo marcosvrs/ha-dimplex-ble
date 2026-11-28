@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import zipfile
 
 import pytest
@@ -240,3 +241,158 @@ async def test_a_failed_mode_write_still_cleans_up() -> None:
 
     assert writes == [True, False]
     assert heater.sent == [ota.frame(ota.EXIT)]
+
+
+def test_a_malformed_reply_names_its_bytes() -> None:
+    with pytest.raises(ota.UpdateError, match="^Malformed reply 0100e818$"):
+        ota.reply_status(bytes.fromhex("0100e818"))
+
+
+def test_the_enter_frame_carries_only_the_four_ep_digits() -> None:
+    longer = ota.Image("EP42139", "5.0", bytes(10))
+    assert ota.enter_frame(longer) == ota.enter_frame(ota.Image("EP4213", "5.0", bytes(10)))
+
+
+def zip_with(config: object, files: dict[str, bytes] | None = None) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("release_config.json", json.dumps(config))
+        for name, data in (files or {}).items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def single(**item: object) -> dict[str, object]:
+    return {"ota_file_structure": [{"module": "UI", **item}]}
+
+
+IMAGE_NAME = "EP4213_IUI_5_0_PRD_240514.bin"
+
+
+@pytest.mark.parametrize(
+    ("zip_bytes", "message"),
+    [
+        (b"not a zip", "Not a Dimplex firmware release"),
+        (zip_with({"ota_file_structure": []}), "Only single-image releases are supported"),
+        (release(esp_image(), module="ACC"), "Not a heater display-firmware image"),
+        (zip_with(single(version="1")), "Not a heater display-firmware image"),
+        (release(esp_image()), "Image is for EP4213, the heater is EP9999"),
+        (
+            zip_with(single(filename="EP9999_a.bin", version="1")),
+            "The image named in the release is missing",
+        ),
+        (release(b"\0" * 100, filename="EP9999_a.bin"), "Not an ESP32 app image with a hash"),
+        (
+            release(esp_image()[:-1] + b"\0", filename="EP9999_a.bin"),
+            "The image is corrupt (SHA-256 mismatch)",
+        ),
+    ],
+    ids=["not-zip", "no-image", "not-ui", "no-name", "other-ep", "missing", "not-esp", "bad-hash"],
+)
+def test_a_refused_release_says_why(zip_bytes: bytes, message: str) -> None:
+    """The reason reaches the user in the failed-update error."""
+    with pytest.raises(ota.FirmwareFileError, match=f"^{re.escape(message)}$"):
+        ota.load_release(zip_bytes, "EP9999")
+
+
+def test_a_release_may_list_the_other_heater_models_it_fits() -> None:
+    image = ota.load_release(
+        release(esp_image(), productcodes=["EP4214", "EP4215"]), "EP4215"
+    )
+    assert image.ep == "EP4213"
+
+
+def test_a_release_without_a_version_gives_an_empty_one() -> None:
+    zip_bytes = zip_with(single(filename=IMAGE_NAME), {IMAGE_NAME: esp_image()})
+    assert ota.load_release(zip_bytes, "EP4213").version == ""
+
+
+def hashed(body: list[int]) -> bytes:
+    return bytes(body) + hashlib.sha256(bytes(body)).digest()
+
+
+def test_the_smallest_esp_image_is_accepted() -> None:
+    image = ota.load_release(release(esp_image(32)), "EP4213")
+    assert len(image.data) == 64
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        esp_image(31),  # 63 bytes, even with a valid header and hash
+        hashed([ota.ESP_IMAGE_MAGIC] + [0] * 999),  # no hash flag
+        hashed([0] * 23 + [1] + [0] * 976),  # no magic byte
+    ],
+    ids=["too-short", "no-hash-flag", "no-magic"],
+)
+def test_an_image_without_a_valid_esp_header_is_refused(image: bytes) -> None:
+    with pytest.raises(
+        ota.FirmwareFileError, match="^Not an ESP32 app image with a hash$"
+    ):
+        ota.load_release(release(image), "EP4213")
+
+
+async def test_a_row_size_of_one_byte_is_allowed() -> None:
+    image = ota.Image("EP4213", "5.0", bytes(3))
+    heater = FakeHeater([OK] * 5)
+
+    await ota.async_flash(heater.transport(), image, 1)
+
+    assert [frame[1] for frame in heater.sent].count(ota.ROW) == 3
+
+
+@pytest.mark.parametrize("row_size", [0, 237])
+async def test_an_out_of_range_row_size_is_named(row_size: int) -> None:
+    heater = FakeHeater([])
+    with pytest.raises(ota.UpdateError, match=f"^Row size {row_size} out of range$"):
+        await ota.async_flash(
+            heater.transport(), ota.Image("EP4213", "5", b"x"), row_size
+        )
+
+
+@pytest.mark.parametrize(
+    ("replies", "message"),
+    [
+        ([None], "No reply to enter"),
+        ([BAD], "Heater refused enter (status 5)"),
+        ([OK, OK, None], "No reply to verify"),
+        ([OK, OK, BAD], "Heater refused verify (status 5)"),
+    ],
+)
+async def test_a_failed_step_is_named(
+    replies: list[bytes | None], message: str
+) -> None:
+    """The reason reaches the user in the failed-update error."""
+    heater = FakeHeater(replies)
+    with pytest.raises(ota.UpdateError, match=f"^{re.escape(message)}$"):
+        await ota.async_flash(
+            heater.transport(), ota.Image("EP4213", "5.0", bytes(10)), 236
+        )
+
+
+async def test_the_verify_frame_carries_the_two_byte_checksum() -> None:
+    image = ota.Image("EP4213", "5.0", bytes(10))
+    heater = FakeHeater([OK, OK, OK])
+
+    await ota.async_flash(heater.transport(), image, 236)
+
+    assert heater.sent[2] == ota.frame(ota.VERIFY, image.crc.to_bytes(2, "little"))
+
+
+async def test_a_lost_link_after_verifying_is_not_a_failure() -> None:
+    """The heater may reboot into the new image before the exit frame."""
+    image = ota.Image("EP4213", "5.0", bytes(10))
+    heater = FakeHeater([OK, OK, OK])
+
+    async def set_mode(on: bool) -> None:
+        if not on:
+            raise OSError("not connected")
+
+    async def send(data: bytes) -> None:
+        if data == ota.frame(ota.EXIT):
+            raise OSError("not connected")
+        heater.sent.append(data)
+
+    await ota.async_flash(ota.Transport(set_mode, send, heater.reply), image, 236)
+
+    assert [frame[1] for frame in heater.sent] == [ota.ENTER, ota.ROW, ota.VERIFY]

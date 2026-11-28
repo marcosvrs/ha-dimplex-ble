@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from conftest import ADDRESS, PIN, PROXY, add_settings
 from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -81,14 +82,23 @@ def signed_in(hass):
 @pytest.fixture
 def dimplex(monkeypatch):
     """The Dimplex cloud, as the integration calls it."""
-    calls: dict[str, list] = {"refresh": [], "latest": [], "sign_in": []}
+    calls: dict[str, list] = {
+        "refresh": [],
+        "latest": [],
+        "sign_in": [],
+        "sessions": [],
+        "access": [],
+    }
 
     async def refresh(session, token):
         calls["refresh"].append(token)
+        calls["sessions"].append(session)
         return "A", "R2"
 
     async def latest(session, access, label):
         calls["latest"].append(label)
+        calls["sessions"].append(session)
+        calls["access"].append(access)
         return FIRMWARE
 
     async def sign_in(session, email, password):
@@ -124,6 +134,79 @@ async def test_signed_in_it_offers_dimplex_latest_firmware(
     assert dimplex["latest"] == [cloud.Label("010423C0003A", str(PIN).zfill(6))]
 
 
+async def test_the_lookup_uses_the_shared_session_and_a_fresh_token(
+    hass, fake_bt, dimplex, signed_in
+) -> None:
+    heater(fake_bt)
+    await setup(hass, make_entry(hass))
+
+    assert dimplex["refresh"] == ["R"]
+    assert dimplex["access"] == ["A"]
+    assert dimplex["sessions"] == [account(hass).session] * 2
+    assert signed_in.data[CONF_REFRESH_TOKEN] == "R2"  # Dimplex renewed it
+
+
+async def test_an_unchanged_refresh_token_is_not_written_again(
+    hass, fake_bt, dimplex, signed_in, monkeypatch
+) -> None:
+    async def same(session, token):
+        return "A", token
+
+    monkeypatch.setattr(cloud, "async_refresh", same)
+    heater(fake_bt)
+    await setup(hass, make_entry(hass))
+    updates: list[object] = []
+    monkeypatch.setattr(
+        hass.config_entries,
+        "async_update_entry",
+        lambda entry, **kwargs: updates.append(kwargs),
+    )
+
+    assert await account(hass).async_access_token() == "A"
+    assert updates == []
+
+
+@pytest.mark.parametrize("settings", ["none", "no-token"])
+async def test_without_a_sign_in_no_token_is_asked_for(
+    hass, dimplex, settings
+) -> None:
+    if settings == "no-token":
+        add_settings(hass, data={CONF_REFRESH_TOKEN: None})
+
+    with pytest.raises(cloud.AuthError, match="^Not signed in$"):
+        await account(hass).async_access_token()
+    assert dimplex["refresh"] == []
+
+
+async def test_the_account_is_kept_once_under_the_integration(hass) -> None:
+    import aiohttp
+
+    shared = account(hass)
+
+    assert account(hass) is shared
+    assert hass.data[f"{DOMAIN}_account"] is shared
+    # B2C's cookies are sent by hand: the session must not keep any.
+    assert isinstance(shared.session.cookie_jar, aiohttp.DummyCookieJar)
+
+
+async def test_closing_home_assistant_releases_the_shared_session(
+    hass, monkeypatch
+) -> None:
+    from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE
+
+    closed: list[bool] = []
+
+    def detach() -> None:
+        closed.append(True)
+
+    shared = account(hass)
+    monkeypatch.setattr(shared.session, "detach", detach)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_CLOSE)
+    await hass.async_block_till_done()
+
+    assert closed == [True]
+
+
 @pytest.mark.usefixtures("signed_in")
 async def test_an_unread_heater_id_keeps_it_unavailable(hass, fake_bt, dimplex) -> None:
     heater(fake_bt, gdid=bytes(6))
@@ -143,7 +226,7 @@ async def update_entity(hass) -> None:
 
 @pytest.mark.usefixtures("signed_in")
 async def test_a_failed_check_keeps_the_last_answer(
-    hass, fake_bt, dimplex, monkeypatch
+    hass, fake_bt, dimplex, monkeypatch, caplog
 ) -> None:
     heater(fake_bt)
     await setup(hass, make_entry(hass))
@@ -155,6 +238,8 @@ async def test_a_failed_check_keeps_the_last_answer(
     await update_entity(hass)
 
     assert hass.states.get(entity_id(hass)).attributes["latest_version"] == "5.0"
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert "Firmware check for Firmware failed: down" in warnings
 
 
 @pytest.mark.usefixtures("signed_in")
@@ -165,8 +250,10 @@ async def test_install_downloads_checks_and_flashes(
     coordinator = await setup(hass, make_entry(hass))
     image = ota.Image("EP4213", "5.0", b"x")
     flashed = []
+    downloads = []
 
     async def download(session, firmware):
+        downloads.append((session, firmware))
         return b"zip"
 
     def load(zip_bytes, ep):
@@ -188,11 +275,52 @@ async def test_install_downloads_checks_and_flashes(
     )
 
     assert flashed == [image]
+    assert downloads == [(account(hass).session, FIRMWARE)]
     (device,) = dr.async_entries_for_config_entry(
         dr.async_get(hass), coordinator.config_entry.entry_id
     )
     assert device.sw_version.startswith("UI 5.0")  # the device page follows
     assert hass.states.get(entity_id(hass)).attributes["in_progress"] is False
+
+
+@pytest.mark.usefixtures("signed_in")
+async def test_install_shows_its_progress_in_whole_percent(
+    hass, fake_bt, dimplex, monkeypatch
+) -> None:
+    from homeassistant.const import EVENT_STATE_CHANGED
+
+    proxy = heater(fake_bt)
+    coordinator = await setup(hass, make_entry(hass))
+
+    async def download(session, firmware):
+        return b"zip"
+
+    async def flash(img, progress):
+        for fraction in (0.004, 0.5, 0.505, 1.0):
+            progress(fraction)
+        proxy.values[UI_VERSION] = b"\x01\x05\x00"
+
+    monkeypatch.setattr(cloud, "async_download", download)
+    monkeypatch.setattr(ota, "load_release", lambda z, ep: ota.Image(ep, "5.0", b"x"))
+    monkeypatch.setattr(coordinator.link, "async_flash", flash)
+    shown: list[tuple[object, object]] = []
+
+    @callback
+    def record(event) -> None:
+        if event.data["entity_id"] == entity_id(hass):
+            attributes = event.data["new_state"].attributes
+            step = (attributes.get("in_progress"), attributes.get("update_percentage"))
+            if not shown or shown[-1] != step:
+                shown.append(step)
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, record)
+    await hass.services.async_call(
+        "update", "install", {"entity_id": entity_id(hass)}, blocking=True
+    )
+
+    assert shown == [(True, 0), (True, 50), (True, 100), (False, None)]
+    entity = hass.data["entity_components"]["update"].get_entity(entity_id(hass))
+    assert entity.update_percentage is None
 
 
 @pytest.mark.usefixtures("signed_in")
@@ -229,6 +357,14 @@ async def test_install_failures_are_reported(
         "version": "firmware_download_failed",
     }[failure]
     assert raised.value.translation_key == expected, raised.value
+    assert raised.value.translation_domain == DOMAIN
+    assert raised.value.translation_placeholders == {
+        "error": {
+            "download": "403",
+            "flash": "No reply to row",
+            "version": "The download is version 4.0, Dimplex offers 5.0",
+        }[failure]
+    }
     assert hass.states.get(entity_id(hass)).attributes["in_progress"] is False
 
 
@@ -237,10 +373,12 @@ async def test_install_needs_the_heater_model(hass, fake_bt, dimplex) -> None:
     heater(fake_bt, ep=None)
     await setup(hass, make_entry(hass))  # the heater reports no EP id
 
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises(HomeAssistantError) as raised:
         await hass.services.async_call(
             "update", "install", {"entity_id": entity_id(hass)}, blocking=True
         )
+    assert raised.value.translation_domain == DOMAIN
+    assert raised.value.translation_key == "firmware_unknown_heater"
 
 
 async def test_a_refused_sign_in_starts_reauthentication(
@@ -427,4 +565,6 @@ async def test_an_unconfirmed_version_is_reported(
             "update", "install", {"entity_id": entity_id(hass)}, blocking=True
         )
     assert raised.value.translation_key == "firmware_not_confirmed"
+    assert raised.value.translation_domain == DOMAIN
+    assert raised.value.translation_placeholders == {"version": "5.0", "installed": "1.7"}
     assert hass.states.get(entity_id(hass)).attributes["installed_version"] == "1.7"
