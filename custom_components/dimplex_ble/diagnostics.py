@@ -48,5 +48,7 @@ async def async_get_config_entry_diagnostics(
             "data": async_redact_data(asdict(snapshot), TO_REDACT)
             if snapshot is not None
             else None,
+            # Shown in data while being written: not confirmed by the heater.
+            "requested": coordinator.requested,
         },
     }

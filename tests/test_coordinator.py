@@ -318,14 +318,17 @@ async def test_restoring_without_a_backup_is_refused(hass) -> None:
     domain_error(err, "no_schedule_backup")
 
 
-async def test_manual_temperature_is_refused_in_away(hass) -> None:
-    coordinator, link = make(hass, snapshot(away_active=True))
+async def test_a_target_in_away_changes_the_away_temperature(hass) -> None:
+    """Never Manual: that would end Away (decided under the Away lock)."""
+    coordinator, link = make(
+        hass, snapshot(mode_hex="010500000000", away_active=True, away_until=NOW)
+    )
+    coordinator.async_request_refresh = AsyncMock()
+    link.read_value = encode_away_mode(True, NOW, 8)
 
-    with pytest.raises(HomeAssistantError) as err:
-        await coordinator.async_set_manual_temperature(20)
+    await coordinator.async_set_target(12)
 
-    domain_error(err, "mode_changed")
-    assert link.writes == []
+    assert link.writes == [(AWAY_MODE, encode_away_mode(True, NOW, 12))]
 
 
 async def test_only_a_changed_setting_notifies_listeners(hass) -> None:
@@ -499,7 +502,7 @@ async def test_a_plain_mode_change_refreshes_once_at_once(hass) -> None:
 
     await coordinator.async_set_heating_mode(manual)
 
-    assert link.writes == [(HEATING_MODE, manual)]
+    assert link.writes == [((HEATING_MODE, manual),)]  # one write, one operation
     coordinator.async_request_refresh.assert_not_awaited()
     coordinator.async_refresh.assert_awaited_once()
 

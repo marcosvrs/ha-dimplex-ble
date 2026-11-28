@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from math import isfinite
 from typing import Any
@@ -33,6 +34,7 @@ from .errors import (
 )
 from .link import HeaterLink, WeekSchedule
 from .protocol import (
+    ADVANCE_HEATING,
     AWAY_MODE,
     AWAY_TEMPERATURE_MAX_C,
     AWAY_TEMPERATURE_MIN_C,
@@ -77,6 +79,7 @@ from .protocol import (
     parse_sound_enabled,
     parse_temperature_offset,
 )
+from .requested import Requested
 from .schedule_keeper import ScheduleKeeper
 from .stall import StallMonitor
 
@@ -140,6 +143,9 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         self.link = link
         # Last verified raw value of each slow setting.
         self.settings: dict[GattAddress, bytes] = {}
+        # Values shown while they are written (optimistic UI).
+        self._requested: Requested[str] = Requested()
+        self._requested_settings: Requested[GattAddress] = Requested()
         # Slow reads ride on the next poll's connection (both link modes).
         self._settings_due = True
         # Timer programme -> 7 days (Monday first); a day is None when unread.
@@ -161,6 +167,14 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         self._schedule_lock = asyncio.Lock()
         self.schedules_read_at: datetime | None = None
         self._missed_polls = 0
+
+    @property
+    def requested(self) -> list[str]:
+        """Snapshot fields and settings shown while they are written."""
+        return [
+            *self._requested,
+            *(f"{service}/0x{char:04x}" for service, char in self._requested_settings),
+        ]
 
     @property
     def fresh(self) -> bool:
@@ -209,6 +223,7 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key=err.translation_key
             ) from err
+        snapshot = self._shown_over(snapshot)
         if self._missed_polls:
             self._missed_polls = 0
             # An unchanged snapshot notifies nobody either: restart counting.
@@ -268,12 +283,77 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         self.hass.async_create_task(self.async_request_refresh())
 
     async def async_write(
-        self, address: GattAddress, payload: bytes, *, refresh: bool = True
+        self,
+        address: GattAddress,
+        payload: bytes,
+        *,
+        refresh: bool = True,
+        show: Mapping[str, Any] | None = None,
     ) -> None:
-        """Write a setting, mapping failures to Home Assistant errors."""
-        await self.async_command(self.link.async_write(address, payload))
+        """Write a value, showing ``show`` (snapshot fields) while it is written."""
+        with self.async_show(show):
+            await self.async_command(self.link.async_write(address, payload))
         if refresh:
             await self.async_request_refresh()
+
+    @contextmanager
+    def async_show(
+        self,
+        fields: Mapping[str, Any] | None = None,
+        settings: Mapping[GattAddress, bytes] | None = None,
+    ) -> Iterator[None]:
+        """Show requested values at once; show the heater's again if this fails.
+
+        Call it in the event loop, after validation and after reading what the
+        write depends on: the shown values are what ``self.data`` and
+        ``self.settings`` return. A failed or cancelled write may still have
+        reached the heater (connect and pair are never abandoned, and a write
+        of several values can stop part way): the next poll shows it. It makes
+        no extra poll, which would use up the one-miss tolerance.
+        """
+        data = self.data
+        fields = dict(fields or {}) if isinstance(data, HeaterSnapshot) else {}
+        settings = dict(settings or {})
+        field_tokens = self._requested.request(
+            fields, lambda field: getattr(data, field)
+        )
+        setting_tokens = self._requested_settings.request(settings, self.settings.get)
+        self._show(fields, settings)
+        kept = False
+        try:
+            yield
+            kept = True
+        finally:
+            self._show(
+                self._requested.settle(field_tokens, fields, kept=kept),
+                self._requested_settings.settle(setting_tokens, settings, kept=kept),
+            )
+
+    @callback
+    def _show(
+        self,
+        fields: dict[str, Any] | None = None,
+        settings: dict[GattAddress, Any] | None = None,
+    ) -> None:
+        """Show snapshot fields and settings; a setting never read is removed."""
+        if not fields and not settings:
+            return
+        if fields and isinstance(self.data, HeaterSnapshot):
+            self.data = dataclasses.replace(self.data, **fields)
+        for address, value in (settings or {}).items():
+            if value is None:
+                self.settings.pop(address, None)
+            else:
+                self.settings[address] = value
+        self.async_update_listeners()
+
+    def _shown_over(self, snapshot: HeaterSnapshot) -> HeaterSnapshot:
+        """Record a polled snapshot; keep showing values still being written."""
+        shown = {
+            field: self._requested.report(field, getattr(snapshot, field))
+            for field in self._requested
+        }
+        return dataclasses.replace(snapshot, **shown)
 
     def check_setpoint(self, value: object) -> int:
         """Return a whole-degree target within the heater's reported range."""
@@ -307,17 +387,17 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="boost_not_in_away"
                 )
-            await self.async_command(
-                self.link.async_write_many(
+            # Shown before the lock is released, so an Away write right after
+            # sees the running Boost and ends it first.
+            with self.async_show(
+                {"boost_minutes_left": minutes, "setpoint_c": temperature_c}
+            ):
+                await self._async_write_values(
                     (
                         (BOOST_REMAINING, encode_boost_minutes(minutes)),
                         (SETPOINT, encode_setpoint(temperature_c)),
                     )
                 )
-            )
-            # Before the lock is released, so an Away write right after sees
-            # the running Boost and ends it first.
-            self._apply_written(boost_minutes_left=minutes)
         await self.async_refresh()
 
     async def _async_end_boost(self) -> None:
@@ -338,7 +418,11 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         the same values notifies no one.
         """
         if isinstance(self.data, HeaterSnapshot):
-            self.data = dataclasses.replace(self.data, **changes)
+            shown = {
+                field: self._requested.report(field, value)
+                for field, value in changes.items()
+            }
+            self.data = dataclasses.replace(self.data, **shown)
             self.async_update_listeners()
 
     async def async_save_schedule(
@@ -508,33 +592,81 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             return held if period is not None else data.setpoint_c
         return period.temperature_c if period is not None else held
 
-    async def async_set_manual_temperature(self, value: object) -> None:
-        """Leave a timer programme for Manual at ``value`` in one link operation.
+    async def async_set_target(self, value: object) -> None:
+        """Set the climate target where the heater holds it now.
 
-        A setpoint written in a timer programme is dropped (AM2086 2026-11-24),
-        so Manual is written first, in one operation with the setpoint. If the
-        link drops between them the heater is in Manual at its previous
-        setpoint: the refresh shows that before the error is raised.
-        Serialized with Away changes, which must not interleave.
+        Decided under the Away lock, which every mode, Away and Boost write
+        holds: there the shown mode is the one last written or reported, never
+        a request still on its way. During Boost it is the setpoint; in Away the
+        Away temperature; in a timer programme it leaves for Manual, because a
+        setpoint written there is dropped (AM2086 2026-11-24).
         """
-        temperature_c = self.check_setpoint(value)
         async with self._away_lock:
             data = self.data
-            if data is not None and (data.away_active or data.boost_minutes_left):
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="mode_changed"
+            mode = heating_mode_of(data.operating_mode_hex) if data else None
+            if data is None or data.boost_minutes_left:
+                await self._async_write_setpoint(value)
+            elif data.away_active or mode == PRESET_AWAY:
+                await self._async_write_away_temperature(value)
+            elif mode in TIMER_MODE_KEYS:
+                await self._async_write_manual(self.check_setpoint(value))
+            else:
+                await self._async_write_setpoint(value)
+        # After the lock: the refresh can poll at once.
+        await self.async_request_refresh()
+
+    async def _async_write_values(
+        self, writes: tuple[tuple[GattAddress, bytes], ...]
+    ) -> None:
+        """Write values in one link operation, inside ``async_show``.
+
+        The link writes them one by one, so a failure can leave the first ones
+        written: polling before the error leaves ``async_show`` makes what the
+        heater then holds the value shown again.
+        """
+        try:
+            await self.async_command(self.link.async_write_many(writes))
+        except HomeAssistantError:
+            if len(writes) > 1:
+                await self.async_refresh()
+            raise
+
+    async def _async_write_setpoint(self, value: object) -> None:
+        """Write the setpoint where it is the target (Away lock held)."""
+        temperature_c = self.check_setpoint(value)
+        with self.async_show({"setpoint_c": temperature_c}):
+            await self.async_command(
+                self.link.async_write(SETPOINT, encode_setpoint(temperature_c))
+            )
+
+    async def _async_write_manual(self, temperature_c: int) -> None:
+        """Write Manual and the setpoint in one link operation (Away lock held)."""
+        manual = encode_preset_mode(PRESET_MANUAL)
+        with self.async_show(
+            {"operating_mode_hex": manual.hex(), "setpoint_c": temperature_c}
+        ):
+            await self._async_write_values(
+                ((HEATING_MODE, manual), (SETPOINT, encode_setpoint(temperature_c)))
+            )
+
+    async def async_set_advance(self, enabled: bool) -> None:
+        """Switch Advance; starting it needs a timer programme, checked under the
+        Away lock so a mode change still on its way can't pass the check.
+        """
+        async with self._away_lock:
+            data = self.data
+            mode = heating_mode_of(data.operating_mode_hex) if data else None
+            if enabled and (
+                data is None or data.away_active or mode not in TIMER_MODE_KEYS
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="advance_requires_timer"
                 )
-            try:
+            with self.async_show({"advance_active": enabled}):
                 await self.async_command(
-                    self.link.async_write_many(
-                        (
-                            (HEATING_MODE, encode_preset_mode(PRESET_MANUAL)),
-                            (SETPOINT, encode_setpoint(temperature_c)),
-                        )
-                    )
+                    self.link.async_write(ADVANCE_HEATING, bytes((int(enabled),)))
                 )
-            finally:
-                await self.async_request_refresh()
+        await self.async_request_refresh()
 
     @property
     def gdid(self) -> str | None:
@@ -545,21 +677,19 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         """Store verified setting values and notify listeners on change."""
         changed = False
         for address, value in values.items():
-            if (
-                value is not None
-                and SLOW_SETTINGS[address](value) is not None
-                and value != self.settings.get(address)
-            ):
-                self.settings[address] = value
+            if value is None or SLOW_SETTINGS[address](value) is None:
+                continue
+            shown = self._requested_settings.report(address, value)
+            if shown != self.settings.get(address):
+                self.settings[address] = shown
                 changed = True
         if changed:
             self.async_update_listeners()
 
     async def async_write_setting(self, address: GattAddress, payload: bytes) -> None:
-        """Write a slow setting and show it at once; the next poll reads it back."""
-        await self.async_write(address, payload, refresh=False)
-        self.settings[address] = payload
-        self.async_update_listeners()
+        """Write a slow setting, shown at once; the next poll reads it back."""
+        with self.async_show(settings={address: payload}):
+            await self.async_command(self.link.async_write(address, payload))
         self._settings_due = True
 
     async def async_set_sound(self, enabled: bool) -> None:
@@ -597,16 +727,28 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 ) from err
             return written[0]
 
-        kept = await self.async_command(
-            self.link.async_read_then_write(SETBACK, build, read_back=True)
-        )
-        if kept is not None:  # an unreadable record keeps the last known value
-            self.settings[SETBACK] = kept
-            self.async_update_listeners()
-        if kept != written[0]:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="setting_not_kept"
-            )
+        try:
+            expected = {
+                SETBACK: encode_setback(
+                    enabled, self.settings.get(SETBACK), temperature
+                )
+            }
+        except DimplexProtocolError:
+            expected = {}  # unknown until the link reads it: nothing to show
+        kept: bytes | None = None
+        try:
+            with self.async_show(settings=expected):
+                kept = await self.async_command(
+                    self.link.async_read_then_write(SETBACK, build, read_back=True)
+                )
+                if kept != written[0]:
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN, translation_key="setting_not_kept"
+                    )
+        finally:
+            if kept is not None:  # what the heater holds; unreadable keeps the last
+                shown = self._requested_settings.report(SETBACK, kept)
+                self._show(settings={SETBACK: shown})
         self._settings_due = True  # confirmed by the next poll, as other writes
 
     async def async_set_temperature_offset(self, offset_c: float) -> None:
@@ -630,42 +772,51 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         A Boost already running keeps its target; the next Boost uses this.
         """
         value = self.check_setpoint(temperature_c)
-        await self.async_write(BOOST_TEMPERATURE, encode_boost_temperature(value))
+        await self.async_write(
+            BOOST_TEMPERATURE,
+            encode_boost_temperature(value),
+            show={"boost_temperature_c": value},
+        )
 
-    async def async_set_away_temperature(self, temperature_c: float) -> None:
+    async def async_set_away_temperature(self, temperature_c: object) -> None:
         """Change the Away target, keeping Away's state and return time."""
+        async with self._away_lock:
+            await self._async_write_away_temperature(temperature_c)
+        await self.async_request_refresh()
+
+    async def _async_write_away_temperature(self, temperature_c: object) -> None:
+        """Write the Away target into the live Away record (Away lock held)."""
         value = whole_degrees(
             temperature_c, AWAY_TEMPERATURE_MIN_C, AWAY_TEMPERATURE_MAX_C
         )
-        async with self._away_lock:
-            data = self.data
-            if data is None or data.away_active is None:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="setting_unavailable"
-                )
-            # Writing the Away record always makes the heater enter Away, whatever
-            # the active byte or deadline (hardware 2026-11-24 18:44 and 18:48,
-            # AM2086). Only an active Away can have its temperature changed.
-            if not data.away_active:
+        data = self.data
+        if data is None or data.away_active is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="setting_unavailable"
+            )
+        # Writing the Away record always makes the heater enter Away, whatever
+        # the active byte or deadline (hardware 2026-11-24 18:44 and 18:48,
+        # AM2086). Only an active Away can have its temperature changed.
+        if not data.away_active:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="away_temperature_needs_away",
+            )
+
+        def build(current: bytes | None) -> bytes:
+            # The live record, read in the same operation: Away may have ended
+            # on the heater since the last poll, and writing the record would
+            # start it again.
+            live = parse_away_mode(current)
+            if live is None or not live[0] or live[1] is None:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN,
                     translation_key="away_temperature_needs_away",
                 )
+            return encode_away_mode(True, live[1], value)
 
-            def build(current: bytes | None) -> bytes:
-                # The live record, read in the same operation: Away may have
-                # ended on the heater since the last poll, and writing the
-                # record would start it again.
-                live = parse_away_mode(current)
-                if live is None or not live[0] or live[1] is None:
-                    raise ServiceValidationError(
-                        translation_domain=DOMAIN,
-                        translation_key="away_temperature_needs_away",
-                    )
-                return encode_away_mode(True, live[1], value)
-
+        with self.async_show({"away_target_temperature_c": value}):
             await self.async_command(self.link.async_read_then_write(AWAY_MODE, build))
-        await self.async_request_refresh()
 
     async def async_set_away_mode(self, *, until: datetime | None = None) -> None:
         """Start Away until ``until`` (or the last return time still ahead)."""
@@ -685,10 +836,9 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="invalid_away_until"
                 )
-            if isinstance(data, HeaterSnapshot) and data.boost_minutes_left:
-                # Boost during Away was never tested: end Boost first (only once
-                # the request is known to be valid, so a refused one keeps it).
-                await self._async_end_boost()
+            boosting = isinstance(data, HeaterSnapshot) and bool(
+                data.boost_minutes_left
+            )
             start = until
 
             def build(current: bytes | None) -> bytes:
@@ -698,9 +848,18 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 target = self._away_target(live[2] if live is not None else None)
                 return encode_away_mode(True, start, target)
 
-            await self.async_command(self.link.async_read_then_write(AWAY_MODE, build))
-            # Later Away checks must see what was just written.
-            self._apply_written(away_active=True, away_until=until)
+            show: dict[str, Any] = {"away_active": True, "away_until": until}
+            if boosting:
+                show["boost_minutes_left"] = 0
+            # Shown until the lock is released: later Away checks see it.
+            with self.async_show(show):
+                if boosting:
+                    # Boost during Away was never tested: end Boost first (only
+                    # once the request is known to be valid).
+                    await self._async_end_boost()
+                await self.async_command(
+                    self.link.async_read_then_write(AWAY_MODE, build)
+                )
         await self.async_request_refresh()
 
     async def async_set_heating_mode(self, payload: bytes) -> None:
@@ -711,9 +870,13 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         """
         async with self._away_lock:
             data = self.data
-            if isinstance(data, HeaterSnapshot) and data.boost_minutes_left:
-                await self._async_end_boost()
-            data = self.data
+            boosting = isinstance(data, HeaterSnapshot) and bool(
+                data.boost_minutes_left
+            )
+            show: dict[str, Any] = {"operating_mode_hex": payload.hex()}
+            if boosting:
+                show["boost_minutes_left"] = 0
+            writes: tuple[tuple[GattAddress, bytes], ...] = ((HEATING_MODE, payload),)
             if data is not None and (
                 data.away_active
                 or heating_mode_of(data.operating_mode_hex) == PRESET_AWAY
@@ -723,14 +886,12 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 # Away (any Away-record write enters it; the mode write ends it).
                 until = data.away_until or dt_util.now().replace(tzinfo=None)
                 leave = encode_away_mode(False, until, self._away_target())
-                await self.async_command(
-                    self.link.async_write_many(
-                        ((AWAY_MODE, leave), (HEATING_MODE, payload))
-                    )
-                )
-                self._apply_written(away_active=False, away_until=until)
-            else:
-                await self.async_write(HEATING_MODE, payload, refresh=False)
+                writes = ((AWAY_MODE, leave), *writes)
+                show |= {"away_active": False, "away_until": until}
+            with self.async_show(show):
+                if boosting:
+                    await self._async_end_boost()
+                await self._async_write_values(writes)
         # Not the debounced request: the next action of a script (a preset of
         # the new mode) is validated against the state, so it must be current.
         await self.async_refresh()

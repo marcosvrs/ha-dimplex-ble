@@ -64,6 +64,7 @@ Each Python module in `custom_components/dimplex_ble` has one job:
 - **`firmware.py`**: the shared Dimplex account session and token renewal
 - **`link.py`**: `HeaterLink`, the pinned route, settle wait, security lock, connect, pair, clock check, GATT operations and firmware flashing
 - **`number.py`**: Away, Boost and Setback temperatures and the room temperature offset
+- **`requested.py`**: values shown while they are written (optimistic UI)
 - **`ota.py`**: firmware image checks and the over-the-air (OTA) frame sequence
 - **`protocol.py`**: GATT addresses and byte encoding and decoding of every Dimplex parameter (see [protocol.md](protocol.md))
 - **`responder.py`**: calls the proxy's PIN responder actions through the ESPHome native application programming interface (API) client and redacts the PIN from logs
@@ -304,6 +305,25 @@ The first complete read seeds the backup. After that, a read fills only days the
 The heater runs its timer programmes from its own clock, so a drifting clock heats at the wrong times. [RC-6](research/investigation-2026-11-24/final-report.md#3-root-causes) found three heater clocks more than two hours slow.
 
 `HeaterLink._check_clock` runs once per new connection, before the operation's own GATT work. It reads the heater clock and stores the offset for diagnostics. When the offset exceeds 60 seconds and `sync_clock` is on, it writes Home Assistant's local time in whole minutes, as the Dimplex ConfigR app does. A failed clock check never fails the operation and is retried on the next one. The link reads `sync_clock` at setup, which is why changing the option reloads every heater.
+
+## Showing a change before the heater confirms it
+
+A write takes 5 to 10 seconds, because each one connects and pairs. Every write path except schedule saves (which read each day back first) therefore calls `DimplexCoordinator.async_show` with the snapshot fields or settings the write will change, after validation and after reading anything the write depends on:
+
+```text
+async_show(fields, settings)
+  show the requested values and notify the entities
+  run the write
+    a poll that finishes meanwhile records the heater's value and keeps showing the request
+  on success: keep showing it until the next poll reads it back
+  on failure: show the heater's last reported value, then raise
+```
+
+`Requested` in [`requested.py`](../../custom_components/dimplex_ble/requested.py) keeps each request next to the heater's last report, and settles it by the token `request` returned, so two identical requests in flight stay apart. A newer request for the same field outlives the older one: two quick changes never show the first value again, and if the first is written while the second fails, the first becomes the heater's report. A setting the heater never reported is removed again when its write fails. A write the heater acknowledged counts as the heater's value until the next poll reads it back, as it did before optimistic UI: every write uses write-with-response, and the records the heater is known to refuse (Setback, Away) are read back in the same operation.
+
+A decision that depends on the mode is made under the Away lock, which every mode, Away and Boost write holds. There the shown mode is the one last written or reported, never a request still on its way. `async_set_target` routes the climate target this way (setpoint, Away temperature, or Manual with the setpoint from a timer programme), and `async_set_advance` checks for a timer programme. The diagnostics list the fields and settings still being written under `coordinator.requested`.
+
+`async_show` is a plain context manager that runs in the event loop: the service call still waits for the write, so automations and scripts get its error. A failed or cancelled write may have reached the heater anyway, because connect and pair are never abandoned and a write of several values can stop part way. The next poll shows it. A failed write of one value makes no extra poll, because that poll would usually fail too and use up the one-miss tolerance. A failed write of several values (Boost's minutes and setpoint, Manual and the setpoint, leaving Away with the new mode) can have written the first ones, so `_async_write_values` polls before the error leaves `async_show`: what the heater then holds is recorded as its report and shown. A setpoint change waiting behind a mode, Away or Boost write shows once that write releases the Away lock.
 
 ## Write paths for Boost, Away, Advance and Setback
 

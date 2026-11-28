@@ -20,12 +20,10 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ__init____mutmut_11",
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_heater__mutmut_9",
         "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_32",
-        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_41",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_43",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_update_data__mutmut_19",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_apply_settings__mutmut_1",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_apply_pending__mutmut_22",
-        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁasync_set_heating_mode__mutmut_28",
-        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁasync_write_setting__mutmut_3",
         "custom_components.dimplex_ble.firmware.xǁDimplexAccountǁ__init____mutmut_5",
         "custom_components.dimplex_ble.link.x__await_to_end__mutmut_1",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_18",
@@ -87,6 +85,8 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.ota.x_load_release__mutmut_34",
         "custom_components.dimplex_ble.ota.x_load_release__mutmut_66",
         "custom_components.dimplex_ble.ota.x_load_release__mutmut_69",
+        # Nothing to show: None and {} both show no Setback record.
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_write_setback__mutmut_24",
         # A base64 SHA-256 digest never ends in X, so stripping "XX=XX" strips "=".
         "custom_components.dimplex_ble.cloud.x__pkce__mutmut_9",
         # end == start is the empty-slot filler, skipped before this check.

@@ -137,6 +137,8 @@ The integration polls each heater once a minute: it connects, reads and disconne
 
 A change made on the heater's own buttons shows within a minute, or within 5 minutes for the settings above.
 
+A change made in Home Assistant shows at once, while the heater is still being written, which takes 5 to 10 seconds. If the write fails, the entity shows the heater's value again and Home Assistant shows the error.
+
 A heater becomes unavailable after two failed updates in a row; a single missed update keeps the last values.
 
 ## Use cases and examples
