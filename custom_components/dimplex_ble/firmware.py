@@ -11,7 +11,7 @@ import asyncio
 
 import aiohttp
 from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from . import cloud
@@ -61,8 +61,10 @@ class DimplexAccount:
                 )
             return access
 
-    async def _async_close(self, event: Event) -> None:
-        await self.session.close()
+    @callback
+    def _async_close(self, event: Event) -> None:
+        # HA owns the connector: detach, as its own sessions do (close warns).
+        self.session.detach()
 
 
 def account(hass: HomeAssistant) -> DimplexAccount:

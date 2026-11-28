@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from types import SimpleNamespace
+
 import pytest
 from bleak.exc import BleakError
-from conftest import ADDRESS, PIN, PROXY, FakeProxy, gatt_failure
+from conftest import ADDRESS, PIN, PROXY, FakeClient, FakeProxy, gatt_failure
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.dimplex_ble import link as link_module
 from custom_components.dimplex_ble import ota
 from custom_components.dimplex_ble.const import (
     CONF_ADDRESS,
@@ -72,12 +77,13 @@ def mode_writes(proxy: FakeProxy) -> list[bytes]:
 
 
 async def test_an_update_uses_a_fresh_link_and_every_frame_is_acknowledged(
-    hass, fake_bt
+    hass, fake_bt, caplog
 ) -> None:
     proxy = ota_heater(fake_bt.add())
     coordinator = await setup(hass)
     proxy.events.clear()
     seen: list[float] = []
+    caplog.set_level(logging.DEBUG, logger=link_module.__name__)
 
     await coordinator.link.async_flash(IMAGE, seen.append)
 
@@ -85,6 +91,15 @@ async def test_an_update_uses_a_fresh_link_and_every_frame_is_acknowledged(
     assert proxy.frames == [ota.ENTER, ota.ROW, ota.ROW, ota.ROW, ota.VERIFY, ota.EXIT]
     assert mode_writes(proxy) == [b"\x01", b"\x00"]
     assert proxy.events[-1] == "disconnect" and seen[-1] == 1.0
+    # The update link pairs with the stored PIN, and every frame is acknowledged.
+    assert proxy.actions[-2] == (
+        "dimplex_pin_arm",
+        {"address": ADDRESS, "passkey": int(PIN)},
+    )
+    frame_writes = [e for e in proxy.events if e[:2] == ("write", OTA_COMMAND_UUID)]
+    assert len(frame_writes) == 6
+    assert all(e[3] is True for e in frame_writes)
+    assert caplog.messages[-1] == f"DISCONNECT {ADDRESS} reason=ota"
 
 
 @pytest.mark.parametrize(
@@ -131,7 +146,7 @@ async def test_a_lost_link_during_the_update_is_an_update_error(hass, fake_bt) -
 
     proxy.on_write = on_write
 
-    with pytest.raises(ota.UpdateError, match="dropped the link") as raised:
+    with pytest.raises(ota.UpdateError, match="^The heater dropped the link$") as raised:
         await coordinator.link.async_flash(IMAGE)
     assert isinstance(raised.value.__cause__, BleakError)
     assert proxy.events[-1] == "disconnect"
@@ -158,7 +173,110 @@ async def test_a_dropped_link_is_noticed_within_a_second(
     coordinator = await setup(hass)
     started = time.monotonic()
 
-    with pytest.raises(ota.UpdateError, match="dropped the link"):
+    with pytest.raises(ota.UpdateError, match="^The heater dropped the link$"):
         await coordinator.link.async_flash(IMAGE)
 
     assert time.monotonic() - started < 5
+
+
+class LinkAsyncio:
+    """The link's asyncio, recording reply waits; its loop clock can be frozen."""
+
+    def __init__(self, frozen_time: float | None = None) -> None:
+        self.timeouts: list[float] = []
+        self._frozen_time = frozen_time
+
+    def __getattr__(self, name: str):
+        return getattr(asyncio, name)
+
+    def get_running_loop(self):
+        if self._frozen_time is None:
+            return asyncio.get_running_loop()
+        return SimpleNamespace(time=lambda: self._frozen_time)
+
+    async def wait_for(self, awaitable, seconds):
+        self.timeouts.append(seconds)
+        assert seconds > 0, "a reply wait whose time is up must not wait again"
+        return await asyncio.wait_for(awaitable, seconds)
+
+
+async def test_replies_are_awaited_a_second_at_a_time(
+    hass, fake_bt, monkeypatch
+) -> None:
+    """A dropped link is checked for every second of a long reply wait."""
+    monkeypatch.setattr(ota, "REPLY_TIMEOUT", 30)
+    ota_heater(fake_bt.add())
+    coordinator = await setup(hass)
+    recorder = LinkAsyncio()
+    monkeypatch.setattr(link_module, "asyncio", recorder)
+
+    await coordinator.link.async_flash(IMAGE)
+
+    assert recorder.timeouts == [1.0] * 5
+
+
+async def test_a_reply_wait_whose_time_is_up_times_out_at_once(
+    hass, fake_bt, monkeypatch
+) -> None:
+    monkeypatch.setattr(ota, "REPLY_TIMEOUT", 0)
+    proxy = ota_heater(fake_bt.add())
+    coordinator = await setup(hass)
+    recorder = LinkAsyncio(frozen_time=100.0)
+    monkeypatch.setattr(link_module, "asyncio", recorder)
+
+    with pytest.raises(ota.UpdateError, match="^No reply to enter$"):
+        await coordinator.link.async_flash(IMAGE)
+
+    assert recorder.timeouts == []
+    assert proxy.frames == [ota.ENTER, ota.EXIT]
+
+
+async def test_a_heater_without_the_update_channel_is_refused(hass, fake_bt) -> None:
+    proxy = fake_bt.add()
+    coordinator = await setup(hass)
+
+    with pytest.raises(
+        ota.UpdateError,
+        match=r"^Update channel missing or link too small \(MTU 517\)$",
+    ):
+        await coordinator.link.async_flash(IMAGE)
+
+    assert proxy.events[-1] == "disconnect"
+
+
+async def test_a_client_without_an_mtu_counts_as_the_minimum_mtu(
+    hass, fake_bt
+) -> None:
+    class NoMtuClient(FakeClient):
+        @property
+        def mtu_size(self) -> int:
+            raise AttributeError("mtu_size")
+
+    proxy = ota_heater(fake_bt.add())
+    proxy.scanner.connector = SimpleNamespace(
+        client=lambda device, **kwargs: NoMtuClient(proxy, device, **kwargs)
+    )
+    coordinator = await setup(hass)
+
+    with pytest.raises(
+        ota.UpdateError,
+        match=r"^Update channel missing or link too small \(MTU 23\)$",
+    ):
+        await coordinator.link.async_flash(IMAGE)
+
+
+@pytest.mark.parametrize(("mtu", "fits"), [(247, True), (246, False)])
+async def test_a_row_and_its_frame_need_an_mtu_of_247(
+    hass, fake_bt, mtu, fits
+) -> None:
+    proxy = ota_heater(fake_bt.add())
+    proxy.fresh_mtu = mtu
+    coordinator = await setup(hass)
+
+    if fits:
+        await coordinator.link.async_flash(IMAGE)
+        assert proxy.frames[-1] == ota.EXIT
+    else:
+        with pytest.raises(ota.UpdateError, match=f"MTU {mtu}"):
+            await coordinator.link.async_flash(IMAGE)
+        assert proxy.frames == []
