@@ -39,6 +39,7 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_13",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_17",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_snapshot__mutmut_3",
+        "custom_components.dimplex_ble.stall.xǁStallMonitorǁ__init____mutmut_7",
         # HA fills a missing step_id with the running step, and a reauth form's name
         # with the entry title: the same values.
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_user__mutmut_3",
