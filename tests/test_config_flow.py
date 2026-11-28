@@ -3,37 +3,45 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from contextlib import suppress
 from types import SimpleNamespace
 
+import probatio
 import pytest
 from conftest import ADDRESS, PIN, PROXY, FakeProxy, add_settings, pair_failure
 from homeassistant.config_entries import (
     SOURCE_BLUETOOTH,
+    SOURCE_RECONFIGURE,
     SOURCE_USER,
     ConfigEntryDisabler,
     ConfigEntryState,
 )
-from homeassistant.data_entry_flow import FlowResultType, UnknownFlow
+from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
 from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from test_connection_mode import kinds
 
-from custom_components.dimplex_ble import config_flow, responder
+from custom_components.dimplex_ble import cloud, config_flow, responder
 from custom_components.dimplex_ble.const import (
     CONF_ADDRESS,
+    CONF_BOOST_MINUTES,
     CONF_PASSKEY,
     CONF_PROXY_SOURCE,
     CONF_SYNC_CLOCK,
     DOMAIN,
     PASSKEY_REQUEST_EVENT,
 )
+from custom_components.dimplex_ble.firmware import account
 from custom_components.dimplex_ble.link import HeaterLink
+from custom_components.dimplex_ble.protocol import BOOST_MAX_MINUTES
+from custom_components.dimplex_ble.settings import CONF_REFRESH_TOKEN
 
 pytestmark = pytest.mark.usefixtures("skip_dependencies")
 
 
 OTHER = "14:C1:9F:22:4C:DA"
+NOT_SHOWN_OTHER = f"\n\nNot shown: proxy {OTHER} (missing Dimplex firmware or offline)."
 TARGET_ONLY = ("dimplex_pin_arm", {"address": ADDRESS, "passkey": 1_000_000})
 ARM_PIN = ("dimplex_pin_arm", {"address": ADDRESS, "passkey": 12345})
 CLEAR = ("dimplex_pin_clear", {})
@@ -87,6 +95,7 @@ async def choose_proxy(hass, fake_bt, *, gate: bool = True, errors: tuple = ()):
     assert result["type"] is FlowResultType.SHOW_PROGRESS
     assert result["step_id"] == "pairing"
     assert result["progress_action"] == "pairing"
+    assert result["description_placeholders"] == {"name": "AM6532"}
     return proxy, result
 
 
@@ -118,6 +127,16 @@ async def start(hass, fake_bt) -> tuple[FakeProxy, dict]:
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "pin"
     assert result["errors"] == {}
+    assert result["description_placeholders"] == {"name": "AM6532"}
+    [key] = result["data_schema"].schema
+    assert key == CONF_PASSKEY
+    assert isinstance(key, probatio.Optional)  # empty shows the PIN again
+    assert result["data_schema"].schema[key].config == {
+        "type": "password",
+        "autocomplete": "off",
+        "multiline": False,
+        "multiple": False,
+    }
     return proxy, result
 
 
@@ -487,6 +506,8 @@ async def proxy_form(hass) -> dict:
         DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=advert()
     )
     assert result["step_id"] == "confirm"
+    [flow] = hass.config_entries.flow.async_progress()
+    assert flow["context"]["title_placeholders"] == {"name": "AM6532"}
     return result
 
 
@@ -679,13 +700,18 @@ async def test_user_step_lists_unconfigured_heaters(hass, fake_bt, monkeypatch) 
     ]
     monkeypatch.setattr(
         "homeassistant.components.bluetooth.async_discovered_service_info",
-        lambda hass: infos,
+        lambda seen_by: infos if seen_by is hass else [],
     )
     MockConfigEntry(domain=DOMAIN, unique_id="aa:bb:cc:dd:ee:23").add_to_hass(hass)
+    # An ignored heater can still be added on purpose.
+    MockConfigEntry(
+        domain=DOMAIN, source="ignore", unique_id="aa:bb:cc:dd:ee:21"
+    ).add_to_hass(hass)
 
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
+    assert result["step_id"] == "heater"
     options = result["data_schema"].schema[CONF_ADDRESS].config["options"]
     assert options == [
         {"value": ADDRESS, "label": "AM6532"},
@@ -696,6 +722,7 @@ async def test_user_step_lists_unconfigured_heaters(hass, fake_bt, monkeypatch) 
         result["flow_id"], {CONF_ADDRESS: ADDRESS}
     )
     assert result["step_id"] == "confirm"
+    assert result["description_placeholders"]["name"] == "AM6532"
     hass.config_entries.flow.async_abort(result["flow_id"])
 
     infos.clear()
@@ -762,6 +789,8 @@ async def test_reauth_without_a_visible_proxy_stays_open(
     result = await entry.start_reauth_flow(hass)
     assert result["step_id"] == "reauth_confirm"
     assert not result.get("errors")  # nothing released before the user confirms
+    assert result["data_schema"].schema == {}
+    assert result["description_placeholders"] == {"name": "Dimplex Heater AM6532"}
     assert fake_bt.callbacks == []
 
     configure = hass.async_create_task(
@@ -774,6 +803,11 @@ async def test_reauth_without_a_visible_proxy_stays_open(
 
     assert result["step_id"] == "reauth_proxy"
     assert result["errors"] == {"base": "no_proxy"}
+    assert result["data_schema"].schema == {}
+    assert result["description_placeholders"] == {
+        "name": "Dimplex Heater AM6532",
+        "proxy_notes": NOT_SHOWN_OTHER,
+    }
     assert fake_bt.callbacks == []  # the wait always unsubscribes
 
     # Submitting the empty form looks again.
@@ -937,6 +971,8 @@ async def test_pairing_that_ends_without_a_request_offers_a_retry(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "pairing_failed"
     assert result["errors"] == {"base": "pairing_not_started"}
+    assert result["data_schema"].schema == {}
+    assert result["description_placeholders"] == {"name": "AM6532"}
     assert passkey_listeners(hass) == 0
 
     proxy.read_error = TimeoutError()  # paired, but the verification read fails
@@ -1052,7 +1088,6 @@ def test_proxy_label_shows_at_most_one_tag_by_priority(
         source=PROXY,
         name="Hall",
         rssi=-60,
-        slots=3,
         free=free,
         connections=len(allocated),
         current=current,
@@ -1155,3 +1190,519 @@ async def test_a_chosen_proxy_is_not_surveyed_again(hass, fake_bt) -> None:
     proxy.sees_heater = True
     await advance(hass, result["flow_id"])
     await hass.async_block_till_done()
+
+
+EMAIL_FIELD = {
+    "type": "email",
+    "autocomplete": "username",
+    "multiline": False,
+    "multiple": False,
+}
+PASSWORD_FIELD = {
+    "type": "password",
+    "autocomplete": "current-password",
+    "multiline": False,
+    "multiple": False,
+}
+
+
+def fields(result) -> dict[str, tuple[type, dict]]:
+    """Each form field: whether it is required, and its selector config."""
+    return {
+        str(key): (type(key), getattr(value, "config", value))
+        for key, value in result["data_schema"].schema.items()
+    }
+
+
+def record_sign_ins(monkeypatch) -> list[tuple]:
+    calls: list[tuple] = []
+
+    async def sign_in(session, email, password):
+        calls.append((session, email, password))
+        return "R"
+
+    monkeypatch.setattr(cloud, "async_sign_in", sign_in)
+    return calls
+
+
+async def test_the_settings_form_offers_clock_sync_boost_length_and_sign_in(
+    hass, fake_bt
+) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await choose(hass, result["flow_id"], "settings")
+
+    assert result["step_id"] == "settings"
+    assert fields(result) == {
+        CONF_SYNC_CLOCK: (probatio.Required, bool),
+        CONF_BOOST_MINUTES: (
+            probatio.Required,
+            {
+                "min": 1.0,
+                "max": float(BOOST_MAX_MINUTES),
+                "step": 1.0,
+                "unit_of_measurement": "min",
+                "mode": "box",
+            },
+        ),
+        "email": (probatio.Optional, EMAIL_FIELD),
+        "password": (probatio.Optional, PASSWORD_FIELD),
+    }
+    assert result["data_schema"]({}) == {CONF_SYNC_CLOCK: True, CONF_BOOST_MINUTES: 60}
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_SYNC_CLOCK: True, CONF_BOOST_MINUTES: 30.0}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Dimplex"
+    assert result["data"] == {CONF_REFRESH_TOKEN: None}  # signing in is optional
+    assert result["options"] == {CONF_SYNC_CLOCK: True, CONF_BOOST_MINUTES: 30}
+
+
+async def test_the_settings_show_the_saved_values(hass, fake_bt) -> None:
+    entry = add_settings(
+        hass,
+        data={CONF_REFRESH_TOKEN: "R"},
+        **{CONF_SYNC_CLOCK: False, CONF_BOOST_MINUTES: 45},
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    assert result["step_id"] == "init"
+    assert result["data_schema"]({}) == {CONF_SYNC_CLOCK: False, CONF_BOOST_MINUTES: 45}
+    assert set(fields(result)) == {CONF_SYNC_CLOCK, CONF_BOOST_MINUTES}  # signed in
+
+
+async def test_sign_in_sends_the_typed_email_and_password_on_the_shared_session(
+    hass, fake_bt, monkeypatch
+) -> None:
+    calls = record_sign_ins(monkeypatch)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await choose(hass, result["flow_id"], "settings")
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_SYNC_CLOCK: True,
+            CONF_BOOST_MINUTES: 60.0,
+            "email": " me@x ",
+            "password": " p w ",
+        },
+    )
+
+    assert result["data"] == {CONF_REFRESH_TOKEN: "R"}
+    assert calls == [(account(hass).session, "me@x", " p w ")]
+
+
+@pytest.mark.parametrize("source", ["reauth", "reconfigure"])
+async def test_signing_in_again_needs_both_email_and_password(
+    hass, fake_bt, source
+) -> None:
+    entry = add_settings(hass, data={CONF_REFRESH_TOKEN: None})
+    result = await (
+        entry.start_reauth_flow(hass)
+        if source == "reauth"
+        else entry.start_reconfigure_flow(hass)
+    )
+
+    assert result["step_id"] == "reauth_account"
+    assert fields(result) == {
+        "email": (probatio.Required, EMAIL_FIELD),
+        "password": (probatio.Required, PASSWORD_FIELD),
+    }
+    with pytest.raises(InvalidData):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"email": "me@x"}
+        )
+
+
+async def test_reconfiguring_the_dimplex_entry_with_credentials_signs_in(
+    hass, fake_bt, monkeypatch
+) -> None:
+    calls = record_sign_ins(monkeypatch)
+    entry = add_settings(hass, data={CONF_REFRESH_TOKEN: None})
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        data={"email": "me@x", "password": "p"},
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_REFRESH_TOKEN] == "R"
+    assert [email for _, email, _ in calls] == ["me@x"]
+
+
+async def test_a_heater_given_with_the_user_step_skips_the_list(hass, fake_bt) -> None:
+    """Without an advertised name the heater is called by its address."""
+    add_settings(hass)
+    fake_bt.add()
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}, data={CONF_ADDRESS: ADDRESS}
+    )
+
+    assert result["step_id"] == "confirm"
+    assert result["description_placeholders"]["name"] == ADDRESS
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+async def test_an_unnamed_heater_is_called_by_its_address_in_the_retry_form(
+    hass, fake_bt
+) -> None:
+    add_settings(hass)
+    proxy = fake_bt.add()
+    proxy.pair_errors = [pair_failure(99)]
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}, data={CONF_ADDRESS: ADDRESS}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PROXY_SOURCE: PROXY}
+    )
+
+    result = await advance(hass, result["flow_id"])
+
+    assert result["step_id"] == "pairing_failed"
+    assert result["description_placeholders"] == {"name": ADDRESS}
+
+
+async def test_a_heater_configured_meanwhile_is_not_added_twice(
+    hass, fake_bt, monkeypatch
+) -> None:
+    add_settings(hass)
+    monkeypatch.setattr(
+        "homeassistant.components.bluetooth.async_discovered_service_info",
+        lambda hass: [advert()],
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    MockConfigEntry(domain=DOMAIN, unique_id=ADDRESS.lower()).add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_ADDRESS: ADDRESS}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_an_empty_pin_after_a_failed_retry_pairs_again(hass, fake_bt) -> None:
+    proxy, result = await start(hass, fake_bt)
+    await fail_first_pairing(hass, proxy, pair_failure(99), TimeoutError())
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PASSKEY: PIN}
+    )
+    assert result["errors"] == {"base": "pairing_failed"}
+    proxy.pair_gate = hass.loop.create_future()
+
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    await settle()
+    assert proxy.events[-1] == "pair_start"
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    proxy.pair_gate.set_result(None)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_an_empty_pin_after_a_failed_verification_pairs_again(
+    hass, fake_bt
+) -> None:
+    proxy, result = await start(hass, fake_bt)
+    release_on_pin(proxy)
+    proxy.read_error = TimeoutError()
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PASSKEY: PIN}
+    )
+    assert result["errors"] == {"base": "cannot_connect"}
+    proxy.read_error = None
+    proxy.pair_gate = hass.loop.create_future()
+    pairings = proxy.events.count("pair_start")
+
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    await settle()
+    assert proxy.events.count("pair_start") == pairings + 1
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    proxy.pair_gate.set_result(None)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+def pairing_task(name: str) -> asyncio.Task:
+    [task] = [t for t in asyncio.all_tasks() if t.get_name() == name]
+    return task
+
+
+async def test_flow_removed_during_the_retry_waits_for_that_pairing(
+    hass, fake_bt
+) -> None:
+    proxy, result = await start(hass, fake_bt)
+    await fail_first_pairing(hass, proxy, pair_failure(99))
+    proxy.pair_gate = hass.loop.create_future()
+    submit = hass.async_create_task(
+        hass.config_entries.flow.async_configure(result["flow_id"], {CONF_PASSKEY: PIN})
+    )
+    await settle()
+    assert proxy.events[-1] == "pair_start"  # the retry with the PIN armed waits
+    assert not pairing_task("dimplex_ble commission pair with pin").done()
+    before = len(proxy.events)
+
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    await settle()
+    assert "disconnect" not in proxy.events[before:]
+
+    proxy.pair_errors = [pair_failure(99)]
+    proxy.pair_gate.set_result(None)
+    with suppress(UnknownFlow):
+        await submit
+    await hass.async_block_till_done()
+    tail = proxy.events[before:]
+    assert tail.index("pair_end") < tail.index("disconnect")
+
+
+async def test_a_removed_flow_answers_a_late_pin_without_pairing_again(
+    hass, fake_bt
+) -> None:
+    proxy, result = await start(hass, fake_bt)
+    await fail_first_pairing(hass, proxy, pair_failure(99))
+    flow = hass.config_entries.flow._progress[result["flow_id"]]
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    await hass.async_block_till_done()
+    pairings = proxy.events.count("pair_start")
+
+    result = await flow.async_step_pin({CONF_PASSKEY: PIN})
+
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert proxy.events.count("pair_start") == pairings
+
+
+async def test_an_abandoned_reconfigure_restores_the_entry_after_a_cancelled_pairing(
+    hass, fake_bt
+) -> None:
+    """Home Assistant stopping cancels the pairing; the entry still comes back."""
+    proxy = fake_bt.add()
+    entry = make_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    result = await entry.start_reconfigure_flow(hass)
+    proxy.pair_gate = hass.loop.create_future()
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PROXY_SOURCE: PROXY}
+    )
+    await settle()
+    pairing = pairing_task("dimplex_ble commission pair")
+    assert not pairing_task("dimplex_ble commission wait").done()
+
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    pairing.cancel()
+    proxy.pair_gate.set_result(None)  # the native pair() still runs to its end
+    proxy.pair_gate = None
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_the_proxy_list_appears_without_waiting_after_the_heater_is_heard(
+    hass, fake_bt
+) -> None:
+    fake_bt.add()
+    entry = make_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    async with asyncio.timeout(0.5):
+        result = await entry.start_reconfigure_flow(hass)
+
+    assert result["data_schema"]({})[CONF_PROXY_SOURCE] == PROXY
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_an_unnamed_heater_is_called_by_its_address_while_pairing(
+    hass, fake_bt
+) -> None:
+    add_settings(hass)
+    proxy = fake_bt.add()
+    proxy.pair_gate = hass.loop.create_future()
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}, data={CONF_ADDRESS: ADDRESS}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PROXY_SOURCE: PROXY}
+    )
+    assert result["description_placeholders"] == {"name": ADDRESS}
+    await settle()
+    fake_bt.passkey_request(proxy)
+
+    result = await advance(hass, result["flow_id"])
+    assert result["step_id"] == "pin_ready"
+    assert result["description_placeholders"] == {"name": ADDRESS}
+    result = await choose(hass, result["flow_id"], "pin")
+    assert result["description_placeholders"] == {"name": ADDRESS}
+
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    proxy.pair_gate.set_result(None)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+@pytest.mark.parametrize("failure", ["verification", "pairing"])
+async def test_a_reconfigure_abandoned_after_a_failure_restores_the_entry(
+    hass, fake_bt, failure
+) -> None:
+    proxy = fake_bt.add()
+    entry = make_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    result = await entry.start_reconfigure_flow(hass)
+    if failure == "verification":
+        proxy.read_error = TimeoutError()  # paired with the bond, then no read
+    else:
+        proxy.pair_errors = [pair_failure(99)]  # ended before asking for a PIN
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PROXY_SOURCE: PROXY}
+    )
+    result = await advance(hass, result["flow_id"])
+    assert result["step_id"] == "pairing_failed"
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    proxy.read_error = None
+
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_one_heater_pinned_to_a_proxy_leaves_it_recommended(
+    hass, fake_bt
+) -> None:
+    """A disabled heater, or another integration's entry, holds no slot."""
+    proxy = fake_bt.add(named(PROXY, "Hall"))
+    for index, (domain, disabled) in enumerate(
+        ((DOMAIN, None), (DOMAIN, ConfigEntryDisabler.USER), ("other", None))
+    ):
+        MockConfigEntry(
+            domain=domain,
+            unique_id=f"aa:bb:cc:dd:ee:0{index}",
+            data={CONF_ADDRESS: f"AA:BB:CC:DD:EE:0{index}", CONF_PROXY_SOURCE: PROXY},
+            disabled_by=disabled,
+        ).add_to_hass(hass)
+
+    result = await proxy_form(hass)
+
+    assert offered(result) == [(proxy.source, "Hall · Recommended")]
+    assert result["errors"] == {}
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+async def test_reconfigure_does_not_count_the_heater_against_its_own_proxy(
+    hass, fake_bt
+) -> None:
+    fake_bt.add(named(PROXY, "Hall"))
+    entry = make_entry(hass)
+    MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="aa:bb:cc:dd:ee:01",
+        data={CONF_ADDRESS: "AA:BB:CC:DD:EE:01", CONF_PROXY_SOURCE: PROXY},
+    ).add_to_hass(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+
+    assert offered(result) == [(PROXY, "Hall · current")]
+    assert result["errors"] == {}
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+@pytest.mark.parametrize("no_reading", [0, -127, None])
+async def test_a_proxy_without_a_signal_reading_ranks_below_a_weak_one(
+    hass, fake_bt, no_reading
+) -> None:
+    fake_bt.add(named("AA:00:00:00:00:01", "Alpha", rssi=no_reading))
+    fake_bt.add(named("AA:00:00:00:00:02", "Bravo", rssi=-90))
+    fake_bt.add(named("AA:00:00:00:00:03", "Charlie", rssi=-50))
+
+    result = await proxy_form(hass)
+
+    assert [label for _, label in offered(result)] == [
+        "Charlie · Recommended",
+        "Bravo",
+        "Alpha",
+    ]
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+async def test_a_scanner_that_cannot_connect_is_never_offered(hass, fake_bt) -> None:
+    passive = fake_bt.add(named("AA:00:00:00:00:01", "Hall", rssi=-30))
+    passive.connectable = False
+    fake_bt.add(named("AA:00:00:00:00:02", "Bedroom", rssi=-80))
+
+    result = await proxy_form(hass)
+
+    assert [label for _, label in offered(result)] == ["Bedroom · Recommended"]
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+async def test_a_pairing_that_succeeds_after_the_flow_was_left_is_closed(
+    hass, fake_bt
+) -> None:
+    proxy, result = await choose_proxy(hass, fake_bt)
+    await pin_ready(hass, fake_bt, proxy, result["flow_id"])
+    before = len(proxy.events)
+
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    await settle()
+    assert not pairing_task("dimplex_ble flow cleanup").done()
+    assert "disconnect" not in proxy.events[before:]
+
+    proxy.pair_gate.set_result(None)  # the heater accepted after all
+    await hass.async_block_till_done(wait_background_tasks=True)
+    tail = proxy.events[before:]
+    assert tail.index("pair_end") < tail.index("disconnect")
+
+
+async def test_a_retry_left_by_a_dropped_request_keeps_its_pin_on_the_display(
+    hass, fake_bt
+) -> None:
+    """The frontend went away mid-submit: the retry still waits for the heater."""
+    proxy, result = await start(hass, fake_bt)
+    await fail_first_pairing(hass, proxy, pair_failure(99))
+    proxy.pair_gate = hass.loop.create_future()
+    submit = hass.async_create_task(
+        hass.config_entries.flow.async_configure(result["flow_id"], {CONF_PASSKEY: PIN})
+    )
+    await settle()
+    pairings = proxy.events.count("pair_start")
+    submit.cancel()
+    await settle()
+
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "pin_still_shown"
+    assert proxy.events.count("pair_start") == pairings
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    proxy.pair_gate.set_result(None)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_an_abandoned_pairing_that_fails_logs_no_unhandled_error(
+    hass, fake_bt, caplog
+) -> None:
+    """The cleanup collects the pairing's outcome; nothing reaches the HA log."""
+    proxy, result = await start(hass, fake_bt)
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    proxy.pair_errors = [pair_failure(99)]
+    proxy.pair_gate.set_result(None)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    del result
+
+    gc.collect()
+    await hass.async_block_till_done()
+
+    assert "never retrieved" not in caplog.text

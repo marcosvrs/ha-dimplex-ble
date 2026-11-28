@@ -284,6 +284,15 @@ async def test_boost_needs_a_valid_heater_temperature(hass, kw) -> None:
     coordinator.async_start_boost.assert_not_awaited()
 
 
+@pytest.mark.parametrize("temperature", [5, 30])
+async def test_boost_may_use_the_ends_of_the_setpoint_range(hass, temperature) -> None:
+    coordinator, entity = climate(hass, boost_temperature=temperature)
+
+    await entity.async_set_preset_mode("boost")
+
+    coordinator.async_start_boost.assert_awaited_once_with(60, temperature)
+
+
 async def test_boost_without_data_is_unavailable(hass) -> None:
     coordinator, entity = climate(hass)
     coordinator.data = None

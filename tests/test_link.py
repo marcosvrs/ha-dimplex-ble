@@ -4,13 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 import pytest
 from bleak.exc import BleakError
-from conftest import ADDRESS, PIN, PROXY, FakeProxy, gatt_failure, pair_failure
+from conftest import (
+    ADDRESS,
+    PIN,
+    PROXY,
+    FakeProxy,
+    FakeServices,
+    gatt_failure,
+    heater_services,
+    pair_failure,
+)
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.dimplex_ble import link as link_module
+from custom_components.dimplex_ble.const import DOMAIN
 from custom_components.dimplex_ble.errors import (
     CREDENTIAL_REJECTED_CODES,
     CharacteristicError,
@@ -22,7 +33,11 @@ from custom_components.dimplex_ble.errors import (
 )
 from custom_components.dimplex_ble.link import CONNECT_TIMEOUT, HeaterLink
 from custom_components.dimplex_ble.protocol import (
+    ROOM_TEMPERATURE,
+    TRAC,
+    UI_VERSION,
     DimplexProtocolError,
+    gatt_uuid_candidates,
 )
 from custom_components.dimplex_ble.responder import async_arm, has_responder
 
@@ -353,9 +368,9 @@ async def test_write_rejects_missing_or_read_only_characteristics(
     proxy.services.add((0, 0x100B), ("read",))
     link = make_link(hass)
 
-    with pytest.raises(CharacteristicError):
+    with pytest.raises(CharacteristicError, match="^Characteristic was not found$"):
         await link.async_write((0, 0x102A), b"\x00")
-    with pytest.raises(CharacteristicError):
+    with pytest.raises(CharacteristicError, match="^Characteristic is not writable$"):
         await link.async_write((0, 0x100B), b"\x00")
     assert not link.connected  # released even when the write is refused
 
@@ -604,3 +619,289 @@ async def test_pin_reaches_only_a_pairing_that_owns_the_proxy_responder(
     assert len(clears) == 2
     with pytest.raises(HeaterUnavailableError):
         await other.async_deliver_pin(54321)  # that pairing has ended
+
+
+def exact(message: str) -> str:
+    return f"^{re.escape(message)}$"
+
+
+def writes_to(proxy: FakeProxy, address: tuple[int, int]) -> list[tuple]:
+    uuids = {pair[1] for pair in gatt_uuid_candidates(*address)}
+    return [e[2:] for e in proxy.events if e[0] == "write" and e[1] in uuids]
+
+
+async def test_selector_reads_select_each_value_before_reading_it(hass, fake_bt) -> None:
+    """Room (1) and LCD (2) temperature, TRAC (1) and UI version (1) are selected."""
+    proxy = fake_bt.add()
+    proxy.services.add(TRAC)
+    proxy.services.add(UI_VERSION)
+    selected = {
+        (ROOM_TEMPERATURE, 1): bytes((1, 20, 5)),
+        (ROOM_TEMPERATURE, 2): bytes((2, 22, 3)),
+        (TRAC, 1): bytes((1, 1, 40)),
+        (UI_VERSION, 1): bytes((1, 4, 2)),
+    }
+    for address in (TRAC, UI_VERSION):
+        proxy.values[address] = b""
+
+    def heater(address, data) -> None:
+        proxy.values[address] = selected.get((address, data[0]), b"")
+
+    proxy.on_write = heater
+
+    snapshot, _, _ = await make_link(hass).async_snapshot()
+
+    assert snapshot.current_temperature_c == 20.5
+    assert snapshot.lcd_temperature_c == 22.3
+    assert snapshot.heating_active is True
+    assert snapshot.ui_version == "4.2"
+    assert writes_to(proxy, ROOM_TEMPERATURE) == [
+        (b"\x01\x00\x00", True),
+        (b"\x02\x00\x00", True),
+    ]
+    assert writes_to(proxy, TRAC) == [(b"\x01\x00\x00", True)]
+    assert writes_to(proxy, UI_VERSION) == [(b"\x01\x00\x00", True)]
+
+
+def heater_services_without(address: tuple[int, int]):
+    services = heater_services()
+    uuid = gatt_uuid_candidates(*address)[0][1]
+    for service in services:
+        service.characteristics = [c for c in service.characteristics if c.uuid != uuid]
+    return services
+
+
+async def test_a_selector_without_write_response_is_selected_without_one(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    proxy.services = heater_services_without(ROOM_TEMPERATURE)
+    proxy.services.add(ROOM_TEMPERATURE, ("read", "write-without-response"))
+
+    await make_link(hass).async_snapshot()
+
+    assert writes_to(proxy, ROOM_TEMPERATURE) == [
+        (b"\x01\x00\x00", False),
+        (b"\x02\x00\x00", False),
+    ]
+
+
+async def test_a_link_is_built_for_the_heater_seen_by_its_pinned_proxy(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+
+    await make_link(hass).async_snapshot()
+
+    assert proxy.clients[0].device.address == ADDRESS
+    assert fake_bt.address_lookups == [(ADDRESS, True)]
+
+
+async def test_link_state_lives_under_the_integration_data(hass, fake_bt) -> None:
+    fake_bt.add()
+
+    await make_link(hass).async_snapshot()
+
+    data = hass.data[DOMAIN]
+    assert list(data["security_locks"]) == [PROXY]
+    assert list(data["link_down"]) == [ADDRESS]
+
+
+def test_each_proxy_has_its_own_security_lock(hass) -> None:
+    lock = link_module._security_lock(hass, PROXY)
+
+    assert link_module._security_lock(hass, PROXY) is lock
+    assert link_module._security_lock(hass, "AA:AA:AA:AA:AA:AA") is not lock
+    assert hass.data[DOMAIN]["security_locks"][PROXY] is lock
+
+
+def test_link_down_times_start_empty(hass) -> None:
+    times = link_module._link_down_times(hass)
+
+    assert times == {}
+    assert hass.data[DOMAIN]["link_down"] is times
+
+
+async def test_heaters_on_different_proxies_pair_at_the_same_time(
+    hass, fake_bt
+) -> None:
+    first_proxy = fake_bt.add()
+    first_proxy.pair_gate = hass.loop.create_future()
+    second_proxy = fake_bt.add(FakeProxy("AA:AA:AA:AA:AA:AA"))
+    first = hass.async_create_task(make_link(hass).async_snapshot())
+    await asyncio.sleep(0)
+    second = HeaterLink(hass, ADDRESS, "AA:AA:AA:AA:AA:AA", PIN)
+
+    await second.async_snapshot()  # not blocked by the other proxy's pairing
+
+    assert "read" in kinds(second_proxy.events)
+    first_proxy.pair_gate.set_result(None)
+    await first
+
+
+async def test_a_held_link_lost_by_the_heater_is_reported_with_its_scanner(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    link = make_link(hass)
+    lost: list = []
+    link.on_link_lost = lost.append
+    await link.async_pair(int(PIN))
+
+    proxy.clients[-1].is_connected = False
+    proxy.clients[-1].disconnected_callback()
+
+    assert lost == [proxy.scanner]
+    assert ADDRESS in hass.data[DOMAIN]["link_down"]
+
+
+async def test_a_released_link_going_down_is_not_a_loss(hass, fake_bt) -> None:
+    proxy = fake_bt.add()
+    link = make_link(hass)
+    lost: list = []
+    link.on_link_lost = lost.append
+    await link.async_snapshot()
+
+    proxy.clients[-1].disconnected_callback()
+
+    assert lost == []
+
+
+async def test_a_held_link_lost_without_a_listener_is_harmless(hass, fake_bt) -> None:
+    proxy = fake_bt.add()
+    link = make_link(hass)
+    await link.async_pair(int(PIN))
+
+    proxy.clients[-1].is_connected = False
+    proxy.clients[-1].disconnected_callback()
+
+    assert not link.connected
+
+
+async def test_connect_pair_and_responder_tasks_are_named_after_the_heater(
+    hass, fake_bt, monkeypatch
+) -> None:
+    fake_bt.add()
+    names: list[str | None] = []
+    create = hass.async_create_task
+
+    def named(target, name=None, *args, **kwargs):
+        names.append(name)
+        return create(target, name, *args, **kwargs)
+
+    monkeypatch.setattr(hass, "async_create_task", named)
+
+    await make_link(hass).async_snapshot()
+
+    assert names == [
+        f"dimplex_ble connect {ADDRESS}",
+        f"dimplex_ble pair {ADDRESS}",
+        f"dimplex_ble responder clear {ADDRESS}",
+    ]
+
+
+def test_a_new_link_does_not_sync_the_clock_by_default(hass) -> None:
+    assert make_link(hass).sync_clock is False
+
+
+async def test_errors_name_the_reason(hass, fake_bt) -> None:
+    link = make_link(hass)
+    with pytest.raises(
+        HeaterUnavailableError, match=exact("The pinned proxy does not see the heater")
+    ):
+        await link.async_snapshot()
+    with pytest.raises(
+        HeaterUnavailableError, match=exact("No pairing of this heater is waiting")
+    ):
+        await link.async_deliver_pin(12345)
+    await link.async_close()
+    with pytest.raises(HeaterUnavailableError, match=exact("The link is closed")):
+        await link.async_snapshot()
+
+    proxy = fake_bt.add()
+    proxy.connect_error = TimeoutError()
+    with pytest.raises(HeaterUnavailableError, match=exact("Connect failed")):
+        await make_link(hass).async_snapshot()
+
+
+async def test_a_failed_operation_names_itself(hass, fake_bt, monkeypatch) -> None:
+    proxy = fake_bt.add()
+    link = make_link(hass)
+
+    proxy.read_error = gatt_failure(0x0E)
+    with pytest.raises(HeaterUnavailableError, match=exact("GATT snapshot failed")):
+        await link.async_snapshot()
+    with pytest.raises(
+        HeaterUnavailableError, match=exact("GATT update 0/0x1023 failed")
+    ):
+        await link.async_read_then_write(SETPOINT, lambda current: b"\x16\x00")
+    proxy.read_error = None
+
+    async def failing_write(client, address, payload):
+        raise gatt_failure(0x0E)
+
+    monkeypatch.setattr(link_module, "_write", failing_write)
+    with pytest.raises(
+        HeaterUnavailableError, match=exact("GATT write 0/0x1023,2/0x0005 failed")
+    ):
+        await link.async_write_many(((SETPOINT, b"\x16\x00"), ((2, 5), b"\x01")))
+    with pytest.raises(HeaterUnavailableError, match=exact("GATT save schedule failed")):
+        await link.async_save_schedule(1, {0: bytes(31)}, {})
+
+
+async def test_a_failed_services_listing_names_itself(hass, fake_bt) -> None:
+    class Unlistable(FakeServices):
+        def __iter__(self):
+            raise BleakError("services gone")
+
+    proxy = fake_bt.add()
+    proxy.services = Unlistable()
+
+    with pytest.raises(HeaterUnavailableError, match=exact("GATT services failed")):
+        await make_link(hass).async_gatt_services()
+
+
+async def test_gatt_services_list_each_characteristic_uuid(hass, fake_bt) -> None:
+    fake_bt.add()
+
+    services = await make_link(hass).async_gatt_services()
+
+    assert services[0]["characteristics"][0] == {
+        "uuid": "00002005-0000-1000-8000-00805f9b34fb",
+        "properties": ["read", "write"],
+    }
+
+
+async def test_read_then_write_returns_the_written_payload_unless_read_back(
+    hass, fake_bt
+) -> None:
+    fake_bt.add()
+    link = make_link(hass)
+    seen: list[bytes | None] = []
+
+    def build(current: bytes | None) -> bytes:
+        seen.append(current)
+        return b"\x16\x00"
+
+    assert await link.async_read_then_write(SETPOINT, build) == b"\x16\x00"
+    # The fake heater keeps its value: the read-back shows what it holds.
+    assert await link.async_read_then_write(SETPOINT, build, read_back=True) == (
+        b"\x15\x00"
+    )
+    assert seen == [b"\x15\x00", b"\x15\x00"]
+
+
+async def test_a_failed_schedule_read_returns_no_schedules(
+    hass, fake_bt, monkeypatch
+) -> None:
+    fake_bt.add()
+
+    async def failing_schedules(client, programmes):
+        raise gatt_failure(0x0E)
+
+    monkeypatch.setattr(link_module, "_read_schedules", failing_schedules)
+
+    snapshot, _, schedules = await make_link(hass).async_snapshot(programmes=(1,))
+
+    assert snapshot.model == "QRAD100E"
+    assert schedules == {}

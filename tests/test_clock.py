@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from bleak.exc import BleakError
-from conftest import FakeProxy, add_settings
+from conftest import ADDRESS, FakeProxy, add_settings
 from test_connection_mode import make_entry, setup
 
 from custom_components.dimplex_ble import link as link_module
@@ -112,7 +112,7 @@ async def test_a_slow_clock_is_set_once_per_connection(hass, fake_bt, caplog) ->
     read, write = clock_events(proxy)
     assert read[0] == "read"
     assert write[0] == "write" and write[2] == NOW_BYTES
-    assert "it was -137 min off" in caplog.text
+    assert f"Set the clock of {ADDRESS}; it was -137 min off" in caplog.messages
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     assert diagnostics["link"]["clock_offset_s"] == 0
     assert diagnostics["link"]["sync_clock"] is True
@@ -179,3 +179,16 @@ async def test_a_clock_failure_never_fails_the_poll(hass, fake_bt, monkeypatch) 
     monkeypatch.setattr(link_module, "_read_optional", read)
     await coordinator.async_refresh()  # retried on the next operation
     assert coordinator.link.clock_offset_s == 0
+
+
+async def test_the_offset_ignores_the_seconds_of_local_time(
+    hass, fake_bt, monkeypatch
+) -> None:
+    """The heater counts whole minutes: 03:30 read at 03:31:40.5 is one minute slow."""
+    now = NOW.replace(microsecond=500_000)
+    monkeypatch.setattr(link_module, "dt_util", SimpleNamespace(now=lambda: now))
+    with_clock(fake_bt.add(), bytes((20, 26, 11, 25, 3, 30, 1)))
+
+    coordinator = await setup(hass, make_entry(hass))
+
+    assert coordinator.link.clock_offset_s == -60

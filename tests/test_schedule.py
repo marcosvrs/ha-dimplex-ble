@@ -820,3 +820,79 @@ async def test_a_newer_save_wins_over_an_older_waiting_change(hass, fake_bt) -> 
     assert coordinator.schedules["user_timer"][0] == SAVED
     assert proxy.schedule[(3, 0)][3:9] == bytes.fromhex("070009001500")
     assert coordinator.schedule_keeper.pending == {}
+
+
+async def test_the_pending_repair_names_the_heater(hass, fake_bt) -> None:
+    fake_bt.add()
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+
+    coordinator.schedule_keeper.queue("user_timer", {0: SAVED})
+
+    assert pending_issue(hass, entry).translation_placeholders == {
+        "name": entry.title
+    }
+
+
+async def get_schedule(hass, entry) -> dict:
+    return await hass.services.async_call(
+        DOMAIN,
+        "get_schedule",
+        {"device_id": device_id(hass, entry), "programme": "user_timer"},
+        blocking=True,
+        return_response=True,
+    )
+
+
+async def test_get_schedule_shows_an_unread_day_as_none(hass, fake_bt) -> None:
+    fake_bt.add()
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    coordinator.schedules = {"user_timer": [None, SAVED, (), None, None, None, None]}
+
+    result = await get_schedule(hass, entry)
+
+    assert result["user_timer"]["heater"] == {
+        "mon": None,
+        "tue": [["07:00", "09:00", 21]],
+        "wed": [],
+        "thu": None,
+        "fri": None,
+        "sat": None,
+        "sun": None,
+    }
+
+
+async def test_get_schedule_refuses_a_week_that_is_not_seven_days(
+    hass, fake_bt
+) -> None:
+    fake_bt.add()
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    coordinator.schedules = {"user_timer": [SAVED] * 6}
+
+    with pytest.raises(ValueError):
+        await get_schedule(hass, entry)
+
+
+async def test_calendar_periods_touching_the_window_are_outside_it(
+    hass, fake_bt
+) -> None:
+    fake_bt.add()
+    coordinator = await setup(hass, make_entry(hass))
+    monday = datetime(2026, 11, 23, tzinfo=dt_util.get_default_time_zone())
+    coordinator.schedules = {"user_timer": [SAVED, (), (), (), (), (), ()]}
+    entity = calendar(coordinator)
+
+    before = await entity.async_get_events(
+        hass, monday + timedelta(hours=6), monday + timedelta(hours=7)
+    )
+    after = await entity.async_get_events(
+        hass, monday + timedelta(hours=9), monday + timedelta(hours=10)
+    )
+    inside = await entity.async_get_events(
+        hass, monday + timedelta(hours=8), monday + timedelta(hours=8, minutes=1)
+    )
+
+    assert before == after == []
+    assert [e.summary for e in inside] == ["21 °C until 09:00"]
