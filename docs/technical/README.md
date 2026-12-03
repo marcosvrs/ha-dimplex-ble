@@ -34,5 +34,6 @@ The archive in [research](research) holds the dated evidence the references cite
 | [dimplex-ble-hardware-research.md](research/dimplex-ble-hardware-research.md) | Bluetooth hardware of the heaters |
 | [ble-esphome-load-balancing-roaming-research.md](research/ble-esphome-load-balancing-roaming-research.md) | Why the integration pins each heater to one proxy |
 | [source-audit.md](research/source-audit.md) | Audit of the sources used by the early design |
+| [mutation-testing-runtime.md](research/mutation-testing-runtime.md) | Why mutation testing took 85 minutes in CI and how it was sharded without weakening the guard |
 | [upstream-issue-drafts.md](research/upstream-issue-drafts.md) | Draft reports for ESPHome and Home Assistant |
 | [troubleshooting.md](research/troubleshooting.md) | The previous troubleshooting guide with developer notes on log events and bond loss |
