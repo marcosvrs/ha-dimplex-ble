@@ -247,7 +247,13 @@ class FakeApiClient:
 class FakeProxy:
     """One ESPHome Bluetooth proxy: config entry runtime data plus scanner."""
 
-    def __init__(self, source: str = PROXY, *, responder: bool = True) -> None:
+    def __init__(
+        self,
+        source: str = PROXY,
+        *,
+        responder: bool = True,
+        force_disconnect: bool = False,
+    ) -> None:
         self.source = source
         self.events: list[Any] = []
         self.clients: list[FakeClient] = []
@@ -276,6 +282,8 @@ class FakeProxy:
         self.scanner = FakeScanner(self)
         self.api = FakeApiClient(self)
         names = ["dimplex_pin_arm", "dimplex_pin_clear"] if responder else []
+        if force_disconnect:
+            names.append("dimplex_force_disconnect")
         self.runtime = SimpleNamespace(
             client=self.api,
             services={

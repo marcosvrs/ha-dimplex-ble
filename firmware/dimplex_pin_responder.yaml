@@ -77,3 +77,24 @@ api:
         - lambda: |-
             id(dimplex_pin) = 1000000;
             id(dimplex_pin_client).set_address(0);
+
+    # Drop the link to `address` at the Bluetooth level, including one ESPHome
+    # no longer tracks: a connect cancelled mid-setup can leave the proxy's
+    # controller holding (and re-encrypting with the bond) a link nobody uses,
+    # which keeps the heater from advertising until the proxy reboots
+    # (bench 2026-12-03, docs/technical/research/heater-firmware-ble-analysis.md).
+    - action: dimplex_force_disconnect
+      variables:
+        address: string
+      then:
+        - lambda: |-
+            esp_bd_addr_t bda;
+            if (address.size() != 17 ||
+                sscanf(address.c_str(), "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &bda[0],
+                       &bda[1], &bda[2], &bda[3], &bda[4], &bda[5]) != 6) {
+              ESP_LOGW("dimplex", "force disconnect: bad address");
+              return;
+            }
+            esp_err_t err = esp_ble_gap_disconnect(bda);
+            ESP_LOGI("dimplex", "force disconnect %s: %s", address.c_str(),
+                     esp_err_to_name(err));

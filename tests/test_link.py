@@ -630,7 +630,9 @@ def writes_to(proxy: FakeProxy, address: tuple[int, int]) -> list[tuple]:
     return [e[2:] for e in proxy.events if e[0] == "write" and e[1] in uuids]
 
 
-async def test_selector_reads_select_each_value_before_reading_it(hass, fake_bt) -> None:
+async def test_selector_reads_select_each_value_before_reading_it(
+    hass, fake_bt
+) -> None:
     """Room (1) and LCD (2) temperature, TRAC (1) and UI version (1) are selected."""
     proxy = fake_bt.add()
     proxy.services.add(TRAC)
@@ -845,7 +847,9 @@ async def test_a_failed_operation_names_itself(hass, fake_bt, monkeypatch) -> No
         HeaterUnavailableError, match=exact("GATT write 0/0x1023,2/0x0005 failed")
     ):
         await link.async_write_many(((SETPOINT, b"\x16\x00"), ((2, 5), b"\x01")))
-    with pytest.raises(HeaterUnavailableError, match=exact("GATT save schedule failed")):
+    with pytest.raises(
+        HeaterUnavailableError, match=exact("GATT save schedule failed")
+    ):
         await link.async_save_schedule(1, {0: bytes(31)}, {})
 
 
@@ -905,3 +909,79 @@ async def test_a_failed_schedule_read_returns_no_schedules(
 
     assert snapshot.model == "QRAD100E"
     assert schedules == {}
+
+
+def force_disconnects(proxy: FakeProxy) -> list[tuple[str, dict[str, str]]]:
+    return [a for a in proxy.actions if a[0] == "dimplex_force_disconnect"]
+
+
+async def test_a_failed_connect_force_disconnects_the_heater_on_the_proxy(
+    hass, fake_bt
+) -> None:
+    """A connect given up mid-setup can leave a link ESPHome no longer tracks."""
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    proxy.connect_error = TimeoutError()
+    link = make_link(hass)
+
+    with pytest.raises(HeaterUnavailableError, match=exact("Connect failed")):
+        await link.async_snapshot()
+
+    assert force_disconnects(proxy) == [
+        ("dimplex_force_disconnect", {"address": link.address})
+    ]
+    force = ("action", "dimplex_force_disconnect", {"address": link.address})
+    assert proxy.events.index(force) > proxy.events.index(first_connect(proxy))
+
+
+async def test_an_unseen_heater_force_disconnects_while_the_scanner_exists(
+    hass, fake_bt
+) -> None:
+    """The leaked link keeps the heater from advertising: drop it."""
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    proxy.sees_heater = False
+    link = make_link(hass)
+
+    with pytest.raises(HeaterUnavailableError):
+        await link.async_snapshot()
+
+    assert force_disconnects(proxy) == [
+        ("dimplex_force_disconnect", {"address": link.address})
+    ]
+    assert "connect" not in kinds(proxy.events)
+
+
+async def test_a_missing_scanner_does_not_force_disconnect(
+    hass, fake_bt, monkeypatch
+) -> None:
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    # The proxy's API is up (its runtime exists) but its scanner is gone.
+    monkeypatch.setattr(
+        "homeassistant.components.bluetooth.async_scanner_by_source",
+        lambda hass, source: None,
+    )
+    link = make_link(hass)
+
+    with pytest.raises(HeaterUnavailableError):
+        await link.async_snapshot()
+
+    assert proxy.actions == []
+
+
+async def test_a_successful_poll_never_force_disconnects(hass, fake_bt) -> None:
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+
+    await make_link(hass).async_snapshot()
+
+    assert force_disconnects(proxy) == []
+
+
+async def test_a_failed_connect_on_an_older_package_is_still_unavailable(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    proxy.connect_error = TimeoutError()
+
+    with pytest.raises(HeaterUnavailableError, match=exact("Connect failed")):
+        await make_link(hass).async_snapshot()
+
+    assert force_disconnects(proxy) == []
