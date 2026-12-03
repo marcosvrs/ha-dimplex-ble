@@ -118,6 +118,19 @@ def calculate_mutation_score(
     if stats["survived"] != len(surviving_mutants):
         raise ValueError("Mutmut survivor count does not match its results")
 
+    # A mutant that ran no test proves nothing, whatever the percentage.
+    untested = {
+        status: stats.get(status, 0)
+        for status in ("no_tests", "skipped", "check_was_interrupted_by_user")
+    }
+    if any(untested.values()):
+        raise ValueError(
+            "Mutants ran no tests: "
+            + ", ".join(
+                f"{status}={count}" for status, count in untested.items() if count
+            )
+        )
+
     unexpected = surviving_mutants - EQUIVALENT_MUTANTS
     if unexpected:
         raise ValueError(
