@@ -6,9 +6,14 @@ import sys
 PREFIX = "custom_components.dimplex_ble"
 
 # Every mutant key is "<PREFIX>.<module>.<function>__mutmut_<n>", except those of
-# the top-level functions in __init__.py, which have no module part. Modules are
-# grouped so that the shards hold about the same number of mutants (about 1,150
-# each; config_flow, coordinator, link and protocol are the large ones).
+# the top-level functions in __init__.py, which have no module part. CI waits
+# for the slowest shard, so shards are balanced by time, not by count. link.py
+# is the slowest module per mutant (on CI 2026-12-03 its shard took over an
+# hour, the others 2-23 min), so its functions are split over three shards by
+# the first letters of their names; a function added later falls into one of
+# them, and a new class in link.py fails the partition check until it is added.
+LINK = f"{PREFIX}.link"
+METHOD = f"{LINK}.xǁHeaterLinkǁ"
 SHARDS: tuple[tuple[str, ...], ...] = (
     tuple(f"{PREFIX}.{module}.*" for module in ("config_flow", "ota", "cloud")),
     tuple(
@@ -26,26 +31,30 @@ SHARDS: tuple[tuple[str, ...], ...] = (
     (
         f"{PREFIX}.x_*",
         f"{PREFIX}.xǁ*",
-        *(f"{PREFIX}.{module}.*" for module in ("link", "stall", "schedule_keeper")),
+        *(
+            f"{PREFIX}.{module}.*"
+            for module in (
+                "stall",
+                "schedule_keeper",
+                "protocol",
+                "climate",
+                "calendar",
+                "diagnostics",
+                "discovery",
+                "entity",
+                "errors",
+                "firmware",
+                "requested",
+                "services",
+                "settings",
+                "switch",
+                "const",
+            )
+        ),
     ),
-    tuple(
-        f"{PREFIX}.{module}.*"
-        for module in (
-            "protocol",
-            "climate",
-            "calendar",
-            "diagnostics",
-            "discovery",
-            "entity",
-            "errors",
-            "firmware",
-            "requested",
-            "services",
-            "settings",
-            "switch",
-            "const",
-        )
-    ),
+    (f"{LINK}.x_*", f"{METHOD}__*"),  # module functions and dunder methods
+    (f"{METHOD}_[a-df-z]*",),  # private methods except _e...
+    (f"{METHOD}_e*", f"{METHOD}[a-z]*"),  # _ensure_link and the public methods
 )
 
 

@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4] # the shards are listed in scripts/mutation_shards.py
+        shard: [1, 2, 3, 4, 5, 6] # the shards are listed in scripts/mutation_shards.py
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
