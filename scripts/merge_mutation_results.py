@@ -1,7 +1,7 @@
 """Merge the per-file mutmut results of several shard runs into one mutants/.
 
-Each argument is a directory holding the ``*.meta`` files one shard run wrote
-(anywhere below it). Every shard generates all mutants but tests only its own,
+Each argument is one shard's upload of its ``mutants/`` directory: the
+``*.meta`` files at their paths below ``mutants/`` (nested modules included). Every shard generates all mutants but tests only its own,
 so a mutant has a verdict in exactly one shard and none (null) in the others.
 The merge fails unless that holds and the shard globs partition every mutant,
 so a missing or duplicated shard cannot pass as a full run.
@@ -13,7 +13,8 @@ from pathlib import Path
 
 from mutation_shards import SHARDS, check_partition
 
-OUTPUT = Path("mutants/custom_components/dimplex_ble")
+OUTPUT = Path("mutants")
+SOURCE = Path("custom_components/dimplex_ble")
 _PER_MUTANT = (
     "exit_code_by_key",
     "type_check_error_by_key",
@@ -23,9 +24,10 @@ _PER_MUTANT = (
 
 
 def load_shard(directory: Path) -> dict[str, dict]:
-    """Read a shard's meta files by file name."""
+    """Read a shard's meta files by their path below ``mutants/``."""
     metas = {
-        path.name: json.loads(path.read_text()) for path in directory.rglob("*.meta")
+        path.relative_to(directory).as_posix(): json.loads(path.read_text())
+        for path in directory.rglob("*.meta")
     }
     if not metas:
         raise ValueError(f"{directory} holds no .meta files")
@@ -39,6 +41,14 @@ def merge(shards: list[dict[str, dict]]) -> dict[str, dict]:
     names = set(shards[0])
     if any(set(shard) != names for shard in shards):
         raise ValueError("the shards do not hold the same files")
+    # mutmut writes a meta file for every source file, even one with no
+    # mutants: a file missing here was not uploaded, so its mutants untested.
+    expected = {f"{path.as_posix()}.meta" for path in SOURCE.rglob("*.py")}
+    if names != expected:
+        raise ValueError(
+            "the shards' files do not match the sources: missing "
+            f"{sorted(expected - names)}, unexpected {sorted(names - expected)}"
+        )
 
     merged: dict[str, dict] = {}
     for name in sorted(names):
@@ -73,9 +83,10 @@ def main(argv: list[str]) -> int:
     except (ValueError, OSError, json.JSONDecodeError) as error:
         print(f"Cannot merge mutation results: {error}", file=sys.stderr)
         return 1
-    OUTPUT.mkdir(parents=True, exist_ok=True)
     for name, meta in merged.items():
-        (OUTPUT / name).write_text(json.dumps(meta, indent=4))
+        target = OUTPUT / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(meta, indent=4))
     print(
         f"Merged {len(argv) - 1} shards: {len(mutants)} mutants in {len(merged)} files"
     )
