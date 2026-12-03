@@ -118,17 +118,19 @@ def calculate_mutation_score(
     if stats["survived"] != len(surviving_mutants):
         raise ValueError("Mutmut survivor count does not match its results")
 
-    # A mutant that ran no test proves nothing, whatever the percentage.
-    untested = {
-        status: stats.get(status, 0)
-        for status in ("no_tests", "skipped", "check_was_interrupted_by_user")
-    }
-    if any(untested.values()):
+    # Every mutant needs a test verdict: killed, timed out or survived. Any
+    # other outcome (no tests, skipped, type check, suspicious, segfault, not
+    # checked, a status a later mutmut adds) fails, whatever the percentage.
+    verdicts = stats["killed"] + stats["timeout"] + stats["survived"]
+    if verdicts != stats["total"]:
+        others = {
+            status: count
+            for status, count in stats.items()
+            if status not in ("total", "killed", "timeout", "survived") and count
+        }
         raise ValueError(
-            "Mutants ran no tests: "
-            + ", ".join(
-                f"{status}={count}" for status, count in untested.items() if count
-            )
+            f"{stats['total'] - verdicts} mutants have no test verdict: "
+            + ", ".join(f"{status}={count}" for status, count in others.items())
         )
 
     unexpected = surviving_mutants - EQUIVALENT_MUTANTS
