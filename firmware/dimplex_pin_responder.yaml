@@ -88,10 +88,21 @@ api:
         address: string
       then:
         - lambda: |-
+            // AA:BB:CC:DD:EE:FF only: two hex digits per octet, colons between.
+            auto hex = [](char c) -> int {
+              if (c >= '0' && c <= '9') return c - '0';
+              if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+              if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+              return -1;
+            };
             esp_bd_addr_t bda;
-            if (address.size() != 17 ||
-                sscanf(address.c_str(), "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &bda[0],
-                       &bda[1], &bda[2], &bda[3], &bda[4], &bda[5]) != 6) {
+            bool valid = address.size() == 17;
+            for (int i = 0; valid && i < 6; i++) {
+              int hi = hex(address[3 * i]), lo = hex(address[3 * i + 1]);
+              valid = hi >= 0 && lo >= 0 && (i == 5 || address[3 * i + 2] == ':');
+              bda[i] = (hi << 4) | lo;
+            }
+            if (!valid) {
               ESP_LOGW("dimplex", "force disconnect: bad address");
               return;
             }

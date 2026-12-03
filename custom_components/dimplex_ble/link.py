@@ -582,10 +582,13 @@ class HeaterLink:
                 self.on_link_lost(scanner)
             if scanner is not None:
                 # A link the proxy leaked earlier keeps the heater from
-                # advertising: drop it, so the next update can find it.
-                await responder.async_force_disconnect(
-                    self._hass, self.source, self.address
-                )
+                # advertising: drop it, so the next update can find it. Under
+                # the proxy's security lock, so it never cuts a link a pairing
+                # on this proxy is still setting up.
+                async with _security_lock(self._hass, self.source):
+                    await responder.async_force_disconnect(
+                        self._hass, self.source, self.address
+                    )
             raise HeaterUnavailableError("The pinned proxy does not see the heater")
         scanner, device = route
         assert scanner.connector is not None  # checked by route()
@@ -676,9 +679,20 @@ class HeaterLink:
         try:
             await _await_to_end(connect)
         except asyncio.CancelledError:
-            if connect.done() and not connect.cancelled() and not connect.exception():
-                self._client, self._scanner = client, scanner
-                await self._disconnect("cancelled_after_connect")
+            # _await_to_end raises only once the connect task has ended.
+            if not connect.cancelled():
+                if connect.exception() is None:
+                    self._client, self._scanner = client, scanner
+                    await self._disconnect("cancelled_after_connect")
+                else:
+                    # The failed connect may have leaked a link, as below; in
+                    # the background, so the caller's cancellation can't skip it.
+                    self._hass.async_create_background_task(
+                        responder.async_force_disconnect(
+                            self._hass, self.source, self.address
+                        ),
+                        f"dimplex_ble force disconnect {self.address}",
+                    )
             raise
         except _GATT_ERRORS as err:
             _LOGGER.debug(

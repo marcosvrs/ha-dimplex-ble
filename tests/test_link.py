@@ -985,3 +985,81 @@ async def test_a_failed_connect_on_an_older_package_is_still_unavailable(
         await make_link(hass).async_snapshot()
 
     assert force_disconnects(proxy) == []
+
+
+async def test_a_cancelled_connect_that_then_fails_still_force_disconnects(
+    hass, fake_bt, monkeypatch
+) -> None:
+    """The caller's cancellation must not skip dropping the leaked link."""
+    names = []
+    create = hass.async_create_background_task
+    monkeypatch.setattr(
+        hass,
+        "async_create_background_task",
+        lambda target, name, *a, **kw: (
+            names.append(name) or create(target, name, *a, **kw)
+        ),
+    )
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    proxy.connect_gate = hass.loop.create_future()
+    proxy.connect_error = TimeoutError()
+    link = make_link(hass)
+    task = hass.async_create_task(link.async_snapshot())
+    await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert force_disconnects(proxy) == []
+
+    proxy.connect_gate.set_result(None)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await hass.async_block_till_done()
+
+    assert force_disconnects(proxy) == [
+        ("dimplex_force_disconnect", {"address": link.address})
+    ]
+    assert names == [f"dimplex_ble force disconnect {link.address}"]
+
+
+async def test_a_cancelled_connect_that_then_succeeds_is_released_not_forced(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    proxy.connect_gate = hass.loop.create_future()
+    task = hass.async_create_task(make_link(hass).async_snapshot())
+    await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.sleep(0)
+
+    proxy.connect_gate.set_result(None)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await hass.async_block_till_done()
+
+    assert force_disconnects(proxy) == []
+    assert "disconnect" in proxy.events
+
+
+async def test_an_unseen_heater_force_disconnect_waits_for_the_security_lock(
+    hass, fake_bt
+) -> None:
+    """A pairing on the proxy must not have its link cut."""
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    proxy.sees_heater = False
+    link = make_link(hass)
+    lock = link_module._security_lock(hass, PROXY)
+    await lock.acquire()
+    task = hass.async_create_task(link.async_snapshot())
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    assert force_disconnects(proxy) == []
+    assert not task.done()
+
+    lock.release()
+    with pytest.raises(HeaterUnavailableError):
+        await task
+
+    assert force_disconnects(proxy) == [
+        ("dimplex_force_disconnect", {"address": link.address})
+    ]
