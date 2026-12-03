@@ -37,25 +37,36 @@ The format check is a separate CI step: neither the pre-commit hooks nor the gat
 ```bash
 .venv/bin/ruff format --check custom_components/dimplex_ble
 bash scripts/run_quality_gates.sh
+bash scripts/run_mutation_testing.sh
 ```
 
-The first command fails when any file in the integration needs reformatting. The second command runs every remaining gate in order and stops at the first failure. The pre-push hook runs the second command too.
+The first command fails when any file in the integration needs reformatting. The second command runs the lint, test and coverage gates in order and stops at the first failure. The third command runs the full mutation test and enforces the mutation score; it takes 10 to 20 minutes. The pre-push hook runs the second and third commands.
 
 ### Inside run_quality_gates.sh
 
-[`scripts/run_quality_gates.sh`](../../scripts/run_quality_gates.sh) runs five steps:
+[`scripts/run_quality_gates.sh`](../../scripts/run_quality_gates.sh) runs three steps:
 
 - **pre-commit on all files**: `check-json`, `check-yaml --unsafe` (so ESPHome tags such as `!secret` and `!lambda` pass the syntax check), `check-merge-conflict`, `detect-private-key`, `ruff check` and strict mypy
 - **pytest with coverage**: fails below 100% line coverage of `custom_components/dimplex_ble` (`fail_under = 100`, branch coverage off) and writes `coverage.json`
 - **Function coverage**: [`scripts/check_function_coverage.py`](../../scripts/check_function_coverage.py) fails unless every function in the integration ran at least once
-- **mutmut**: deletes `mutants/`, then runs mutation testing over the integration; an exit code of 1 (surviving mutants) does not stop the script
-- **Mutation score**: [`scripts/check_mutation_score.py`](../../scripts/check_mutation_score.py) fails below 99% caught mutants (killed or timed out), excluding the confirmed equivalent mutants it lists
 
-The Ruff rules are `E`, `F`, `I`, `UP`, `B` and `ASYNC`, with line length 88 and `E501` ignored. mypy runs in strict mode on `custom_components/dimplex_ble` only, for Python 3.14. The full-gate hook has the `pre-push` stage, so `pre-commit run --all-files` does not call the gate script recursively.
+The Ruff rules are `E`, `F`, `I`, `UP`, `B` and `ASYNC`, with line length 88 and `E501` ignored. mypy runs in strict mode on `custom_components/dimplex_ble` only, for Python 3.14. The full-gate and full-mutation hooks have the `pre-push` stage, so `pre-commit run --all-files` does not call the gate scripts recursively.
 
 ### Mutation testing
 
-Every run enforces the mutation score, in CI on pull requests and on `main`, and in the pre-push hook. The score check also fails on any surviving mutant that is not in its equivalent list, so a new survivor needs a test, or a one-line reason in that list when no input can tell it from the original.
+[`scripts/run_mutation_testing.sh`](../../scripts/run_mutation_testing.sh) deletes `mutants/` and runs mutmut. An exit code of 1 (surviving mutants) does not stop the script. Without arguments it tests every mutant, then runs [`scripts/check_mutation_score.py`](../../scripts/check_mutation_score.py). That check fails when:
+
+- fewer than 99% of the mutants are caught (killed or timed out), excluding the confirmed equivalent mutants it lists;
+- any mutant survives that is not in that equivalent list, so a new survivor needs a test, or a one-line reason in the list when no input can tell it from the original;
+- any generated mutant has no result.
+
+Every run tests every mutant, in CI on pull requests and on `main`, and in the pre-push hook.
+
+#### Shards in CI
+
+CI splits the run over four parallel `mutation` jobs. Each job passes its shard's patterns to the script, which then tests only those mutants and skips the score check. [`scripts/mutation_shards.py`](../../scripts/mutation_shards.py) lists the patterns, about 1,150 mutants per shard. The `mutation-score` job downloads the `.meta` result files of all shards, merges them with [`scripts/merge_mutation_results.py`](../../scripts/merge_mutation_results.py) and runs the score check on the merged `mutants/`.
+
+The merge fails unless every mutant belongs to exactly one shard's patterns, has a result in exactly one shard, and all four shards are present. When you add a module, add it to a shard in `scripts/mutation_shards.py`; the merge tells you which mutants no shard covers.
 
 To test one module while writing tests, run mutmut on it alone:
 
@@ -67,7 +78,7 @@ rm -rf mutants
 
 ### The mutmut cache
 
-mutmut keeps its mutants and results in `mutants/`, which git ignores. The gate script deletes it before every run, because a stale copy made mutmut test old code with new tests. Between your own runs, the `[tool.mutmut]` table in `pyproject.toml` decides when cached results are discarded: a change to any `tests/*.py` file invalidates them (`cache_invalidation_files`), and `on_dependency_change = "rerun"` retests mutants whose dependencies changed. `process_isolation = "forkserver"` avoids an interpreter shutdown crash that made `mutmut run` exit with 139 ([ledger](research/investigation-2026-11-24/ledger.md)).
+mutmut keeps its mutants and results in `mutants/`, which git ignores. `run_mutation_testing.sh` deletes it before every run, because a stale copy made mutmut test old code with new tests. Between your own runs, the `[tool.mutmut]` table in `pyproject.toml` decides when cached results are discarded: a change to any `tests/*.py` file invalidates them (`cache_invalidation_files`), and `on_dependency_change = "rerun"` retests mutants whose dependencies changed. `process_isolation = "forkserver"` avoids an interpreter shutdown crash that made `mutmut run` exit with 139 ([ledger](research/investigation-2026-11-24/ledger.md)).
 
 ### Jobs that cannot run locally
 
