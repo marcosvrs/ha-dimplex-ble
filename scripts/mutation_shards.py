@@ -1,7 +1,9 @@
 """The mutmut shards CI runs in parallel, and the check that they partition."""
 
 import fnmatch
+import json
 import sys
+from pathlib import Path
 
 PREFIX = "custom_components.dimplex_ble"
 
@@ -77,8 +79,33 @@ def check_partition(mutants: set[str]) -> list[str]:
     return problems
 
 
+def unjudged(patterns: list[str], mutants: Path = Path("mutants")) -> list[str]:
+    """Return the mutants the patterns select that have no result yet."""
+    return sorted(
+        key
+        for path in mutants.rglob("*.meta")
+        for key, code in json.loads(path.read_text())["exit_code_by_key"].items()
+        if code is None
+        and any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns)
+    )
+
+
 def main(argv: list[str]) -> int:
-    """Print the globs of the shard named by the one argument, one per line."""
+    """Print a shard's globs, or with --verify fail if a selected mutant has no result.
+
+    mutmut exits with 1 both for surviving mutants and when its clean test run
+    fails, which tests nothing (CI 2026-12-03): a shard must check its results.
+    """
+    if len(argv) > 2 and argv[1] == "--verify":
+        missing = unjudged(argv[2:])
+        if missing:
+            print(
+                f"{len(missing)} mutants of this shard have no result, "
+                f"e.g. {', '.join(missing[:3])}",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
     if len(argv) != 2 or not argv[1].isdigit() or not 1 <= int(argv[1]) <= len(SHARDS):
         print(f"usage: mutation_shards.py 1..{len(SHARDS)}", file=sys.stderr)
         return 2

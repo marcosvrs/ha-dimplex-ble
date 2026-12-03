@@ -24,4 +24,8 @@ else
 fi
 if (( $# == 0 )); then
     .venv/bin/python scripts/check_mutation_score.py
+else
+    # mutmut also exits with 1 when its clean test run fails, having tested
+    # nothing: fail here unless every mutant of this shard has a result.
+    .venv/bin/python scripts/mutation_shards.py --verify "$@"
 fi
