@@ -76,7 +76,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutation-shard-${{ matrix.shard }}
-          path: mutants/custom_components/dimplex_ble/*.meta
+          # mutmut-stats.json pins the artifact root to mutants/, so every
+          # meta file keeps its path below it (nested modules included).
+          path: |
+            mutants/mutmut-stats.json
+            mutants/**/*.meta
           if-no-files-found: error
 
   mutation-score:
