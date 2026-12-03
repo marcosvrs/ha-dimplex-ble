@@ -43,6 +43,17 @@ def esphome_connection_logger_at_info():
     logger.setLevel(level)
 
 
+@pytest.fixture(autouse=True)
+def no_usb_integration(request) -> None:
+    """Never set up Home Assistant's usb integration (a bluetooth dependency).
+
+    On Linux it starts an inotify watcher task, which lingered into another
+    test and failed CI (2026-12-03). The integration needs no USB.
+    """
+    if "hass" in request.fixturenames:
+        request.getfixturevalue("hass").config.components.add("usb")
+
+
 @pytest.fixture
 def skip_dependencies(hass) -> None:
     """The fakes replace the bluetooth and esphome integrations."""
