@@ -106,6 +106,15 @@ The heater needs 10 seconds of quiet after a link ends before it accepts a new o
 
 `connect()` and `pair()` run as their own tasks and always run to their native end, even when Home Assistant cancels the caller. Aborting a security procedure makes ESP-IDF, Espressif's development framework for the ESP32, delete the bond (RC-2). Cancelling a forming connect leaves a stale GATT record that refuses every connect until the proxy reboots (RC-3). Both root causes are in [esphome-ble-findings.md](research/esphome-ble-findings.md#verified-root-causes).
 
+### Force-disconnect after a leaked link
+
+A connect given up mid-setup can leave the proxy's controller holding a link that ESPHome no longer tracks. If the heater is bonded, the proxy re-encrypts that link and it never ends. The heater advertises again only after a disconnect, so it stays silent until the proxy reboots. `responder.async_force_disconnect` calls the proxy action `dimplex_force_disconnect(address)`, which runs `esp_ble_gap_disconnect` for the heater. The link calls it in two places:
+
+- after a failed connect, before it raises `HeaterUnavailableError("Connect failed")`
+- on `ROUTE_NOT_SEEN`, when the pinned proxy's scanner exists (not when the scanner is gone)
+
+On the bench (2026-12-03) the action cleared 4 of 4 leaked links in 0.3 to 0.5 seconds. A proxy that lacks the action (an older package) or is out of reach is skipped: the call only writes a `FORCE_DISCONNECT` debug line and never raises.
+
 ### Link reuse
 
 Only the config flow reuses a link. `HeaterLink.async_pair` leaves the link open, and the flow's verification snapshot runs over it. `_ensure_link` reuses a client only while it is connected and was built on the current scanner object. At runtime every operation disconnects, so the next operation always connects again.
@@ -173,10 +182,11 @@ ble_client:
                 passkey: !lambda "return id(dimplex_pin);"
 ```
 
-The handler first fires an event that carries only the heater address. It then waits up to 25 seconds for an armed PIN, which stays below the 30 second Security Manager Protocol (SMP) response timer. It replies only with a PIN armed in the last 3 minutes. Two API actions drive it:
+The handler first fires an event that carries only the heater address. It then waits up to 25 seconds for an armed PIN, which stays below the 30 second Security Manager Protocol (SMP) response timer. It replies only with a PIN armed in the last 3 minutes. Two API actions drive it, and a third drops a leaked link:
 
 - **`dimplex_pin_arm(address, passkey)`**: retargets the client at the heater and arms the PIN; 1000000 means "target only, the PIN follows"
 - **`dimplex_pin_clear()`**: disarms the PIN and detaches the client
+- **`dimplex_force_disconnect(address)`**: disconnects the heater at the controller, even when ESPHome does not track the link; see [Force-disconnect after a leaked link](#force-disconnect-after-a-leaked-link)
 
 The package sets `io_capability: keyboard_only` and `max_connections: 4` (three proxy slots plus the responder) and requires ESPHome 2026.11.0 or newer. ESP-IDF's default authentication request is already `SC_MITM_BOND`: ESP-IDF 5.5.6 sets it in `bta_dm_co_security_param_init()` (`components/bt/host/bluedroid/bta/dm/bta_dm_co.c`), and ESPHome overrides it only when `auth_req_mode` is set. The package must be merged after the stock proxy package, whose `min_version` would otherwise win. It also extends the stock `ota_esphome` with `encryption: {}`: without it, ESPHome only offers OTA encryption and accepts unauthenticated plaintext uploads, and a replaced firmware could capture every PIN. The encryption inherits the `api` key, which must therefore be in the YAML rather than provisioned by Home Assistant at runtime. Tested on 2026-11-25 on the classic ESP32 test board: an unauthenticated plaintext upload succeeded before and was refused after; an encrypted upload with the key still succeeded. [`firmware/example-bluetooth-proxy.yaml`](../../firmware/example-bluetooth-proxy.yaml) shows a complete proxy.
 
@@ -283,6 +293,8 @@ A trigger is ignored when the proxy itself is the problem: its scanner object ch
 ### Raising and clearing
 
 When the window expires and the proxy is still online, the monitor creates the warning issue `heater_stalled_<entry_id>`. The issue is not fixable from Home Assistant: its text asks for a power cycle. Any sighting clears both the window and the issue: an advertisement on any scanner or a successful snapshot.
+
+A heater silenced by a leaked proxy link looks the same, so a failed connect or a `ROUTE_NOT_SEEN` also asks the proxy to drop its link to the heater. If that does not bring the heater back, rebooting its proxy is the next step, before a power cycle.
 
 ### Carried across setup retries
 

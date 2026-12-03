@@ -27,7 +27,9 @@ The connection didn't reach the PIN request. Check, in order:
 
 ## Heater stopped responding
 
-This repair appears when no proxy heard the heater for 60 seconds while its proxy stayed online, after a connection ended unexpectedly or the proxy stopped hearing the heater. On the tested heaters this meant the heater's Bluetooth had stopped, and only a power cycle restarted it. First check that other Bluetooth devices on the same proxy still report.
+This repair appears when no proxy heard the heater for 60 seconds while its proxy stayed online, after a connection ended unexpectedly or the proxy stopped hearing the heater. On the tested heaters this meant either that the heater's Bluetooth had stopped, which only a power cycle restarts, or that its proxy held a connection it had lost track of. First check that other Bluetooth devices on the same proxy still report.
+
+Update the proxy to the latest [responder package](bluetooth-proxy.md#install-the-proxy-firmware) first: it lets Home Assistant drop a connection the proxy lost track of, which silences a heater just like a stalled radio. If the repair persists, reboot the heater's proxy before you power-cycle the heater: a proxy that holds a leaked connection keeps the heater silent until it restarts.
 
 1. Switch the heater off at its isolator switch, or at the circuit breaker or fuse, for at least 5 seconds.
 2. Switch it on. Home Assistant reconnects without a PIN and clears the repair once it hears the heater.

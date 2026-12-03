@@ -21,6 +21,7 @@ from .errors import HeaterUnavailableError, ResponderMissingError
 
 ARM_ACTION = "dimplex_pin_arm"
 CLEAR_ACTION = "dimplex_pin_clear"
+FORCE_DISCONNECT_ACTION = "dimplex_force_disconnect"
 # passkey_reply ignores values above 999999; the firmware treats this as
 # "target this heater, the PIN follows".
 TARGET_ONLY = 1_000_000
@@ -178,3 +179,26 @@ async def async_clear(hass: HomeAssistant, source: str, address: str) -> None:
         await _execute(hass, source, CLEAR_ACTION, {})
     except HeaterUnavailableError as err:
         _LOGGER.debug("RESPONDER_CLEAR %s via %s failed: %s", address, source, err)
+
+
+async def async_force_disconnect(
+    hass: HomeAssistant, source: str, address: str
+) -> None:
+    """Drop any link the proxy holds to ``address``, tracked by ESPHome or not.
+
+    A connect cancelled mid-setup can leave the proxy's controller holding a
+    link ESPHome no longer tracks. Bonded, it is re-encrypted and never ends,
+    and the heater, which advertises again only after a disconnect, stays
+    silent until the proxy reboots (bench 2026-12-03). A proxy without the
+    action (an older package) or out of reach is skipped: this only logs.
+    """
+    runtime = _proxy(hass, source)
+    action = _action(runtime, FORCE_DISCONNECT_ACTION)
+    if runtime is None or action is None:
+        _LOGGER.debug("FORCE_DISCONNECT %s via %s unsupported", address, source)
+        return
+    _LOGGER.debug("FORCE_DISCONNECT %s via %s", address, source)
+    try:
+        await runtime.client.execute_service(action, {"address": address})
+    except APIConnectionError as err:
+        _LOGGER.debug("FORCE_DISCONNECT %s via %s failed: %s", address, source, err)

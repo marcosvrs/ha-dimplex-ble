@@ -580,6 +580,12 @@ class HeaterLink:
             # noticed here: start the stall window (hearing it ends it).
             if self.on_link_lost is not None:
                 self.on_link_lost(scanner)
+            if scanner is not None:
+                # A link the proxy leaked earlier keeps the heater from
+                # advertising: drop it, so the next update can find it.
+                await responder.async_force_disconnect(
+                    self._hass, self.source, self.address
+                )
             raise HeaterUnavailableError("The pinned proxy does not see the heater")
         scanner, device = route
         assert scanner.connector is not None  # checked by route()
@@ -681,6 +687,12 @@ class HeaterLink:
                 time.monotonic() - started,
                 type(err).__name__,
                 err,
+            )
+            # A connect given up mid-setup can leave the proxy's controller
+            # holding a link ESPHome no longer tracks (RC-3), which silences
+            # the heater until the proxy reboots: drop it now.
+            await responder.async_force_disconnect(
+                self._hass, self.source, self.address
             )
             raise HeaterUnavailableError("Connect failed") from err
         _LOGGER.debug(

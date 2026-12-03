@@ -15,6 +15,8 @@ Tested with heaters: ESP32-S3 (two proxies, two heaters each) and ESP32 (one hea
 
 The proxy needs ESPHome 2026.11.0 or newer: older versions can lose the heater's pairing, and the package refuses to build with them. Include the package after the stock proxy package, as the example does: the Bluetooth settings it needs then take precedence.
 
+Update the package on proxies that already run an older copy. It adds the `dimplex_force_disconnect` action, which lets Home Assistant drop a connection the proxy lost track of. Without it, a heater whose connection the proxy leaked stays silent until the proxy reboots. Proxies without the action keep working, but Home Assistant can't clear such a connection.
+
 ## Add the proxy to Home Assistant
 
 Home Assistant discovers the proxy through the ESPHome integration.

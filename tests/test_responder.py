@@ -267,3 +267,55 @@ async def test_the_debug_log_names_heater_and_proxy_but_never_the_pin(
         f"RESPONDER_CLEAR {ADDRESS} via {PROXY} failed: Proxy {PROXY} API unavailable",
     ]
     assert str(FAKE_PIN) not in caplog.text
+
+
+@pytest.fixture
+def responder_log(caplog):
+    caplog.set_level(logging.DEBUG, logger=responder.__name__)
+
+    def messages() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.name == responder.__name__]
+
+    return messages
+
+
+async def test_force_disconnect_asks_the_proxy_to_drop_the_heater(
+    hass, fake_bt, responder_log
+) -> None:
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+
+    await responder.async_force_disconnect(hass, PROXY, ADDRESS)
+
+    assert proxy.actions == [("dimplex_force_disconnect", {"address": ADDRESS})]
+    assert responder_log() == [f"FORCE_DISCONNECT {ADDRESS} via {PROXY}"]
+
+
+async def test_force_disconnect_skips_a_proxy_without_the_action(
+    hass, fake_bt, responder_log
+) -> None:
+    proxy = fake_bt.add()
+
+    await responder.async_force_disconnect(hass, PROXY, ADDRESS)
+
+    assert proxy.actions == []
+    assert responder_log() == [f"FORCE_DISCONNECT {ADDRESS} via {PROXY} unsupported"]
+
+
+async def test_force_disconnect_skips_an_unknown_proxy(hass, responder_log) -> None:
+    await responder.async_force_disconnect(hass, PROXY, ADDRESS)
+
+    assert responder_log() == [f"FORCE_DISCONNECT {ADDRESS} via {PROXY} unsupported"]
+
+
+async def test_a_failed_force_disconnect_only_logs(
+    hass, fake_bt, responder_log
+) -> None:
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    proxy.api_connected = False
+
+    await responder.async_force_disconnect(hass, PROXY, ADDRESS)  # no error
+
+    assert responder_log() == [
+        f"FORCE_DISCONNECT {ADDRESS} via {PROXY}",
+        f"FORCE_DISCONNECT {ADDRESS} via {PROXY} failed: not connected",
+    ]
