@@ -86,8 +86,16 @@ jobs:
   mutation-score:
     name: Mutation score
     needs: mutation
+    # Always runs, so a failed or cancelled shard fails this check instead of
+    # skipping it (a skipped check can read as passed).
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require every shard to have succeeded
+        if: ${{ needs.mutation.result != 'success' }}
+        run: |
+          echo "Mutation shards: ${{ needs.mutation.result }}" >&2
+          exit 1
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
