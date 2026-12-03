@@ -98,11 +98,17 @@ EQUIVALENT_MUTANTS = frozenset(
     }
 )
 _SURVIVED_MUTANT_PATTERN = re.compile(r"^[ \t]*(\S+): survived$", re.MULTILINE)
+_UNCHECKED_MUTANT_PATTERN = re.compile(r"^[ \t]*(\S+): not checked$", re.MULTILINE)
 
 
 def parse_surviving_mutants(output: str) -> set[str]:
     """Extract surviving mutant IDs from mutmut's results output."""
     return set(_SURVIVED_MUTANT_PATTERN.findall(output))
+
+
+def parse_unchecked_mutants(output: str) -> set[str]:
+    """Extract the IDs of generated mutants that have no result."""
+    return set(_UNCHECKED_MUTANT_PATTERN.findall(output))
 
 
 def calculate_mutation_score(
@@ -149,6 +155,14 @@ def main() -> int:
         capture_output=True,
         text=True,
     )
+    unchecked_mutants = parse_unchecked_mutants(result.stdout)
+    if unchecked_mutants:
+        print(
+            f"{len(unchecked_mutants)} mutants have no result (a shard did not run?): "
+            + ", ".join(sorted(unchecked_mutants)[:5]),
+            file=sys.stderr,
+        )
+        return 1
     surviving_mutants = parse_surviving_mutants(result.stdout)
     try:
         scored_total, score = calculate_mutation_score(stats, surviving_mutants)

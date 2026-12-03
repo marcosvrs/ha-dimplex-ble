@@ -34,3 +34,10 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-push]
+      - id: full-mutation-testing
+        name: Full mutation testing
+        entry: bash scripts/run_mutation_testing.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

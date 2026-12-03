@@ -42,6 +42,75 @@ jobs:
       - name: Run quality gates
         run: bash scripts/run_quality_gates.sh
 
+  mutation:
+    name: Mutation testing (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4] # the shards are listed in scripts/mutation_shards.py
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          version: "0.12.23" # the uv used locally, for CI parity
+      - name: Install test dependencies
+        run: |
+          uv venv --python 3.14
+          uv pip install --python .venv/bin/python -r requirements-test.txt
+      - name: Run mutation testing for this shard
+        run: |
+          mapfile -t patterns < <(.venv/bin/python scripts/mutation_shards.py "${{ matrix.shard }}")
+          bash scripts/run_mutation_testing.sh "${patterns[@]}"
+      - name: Upload shard results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: mutants/custom_components/dimplex_ble/*.meta
+          if-no-files-found: error
+
+  mutation-score:
+    name: Mutation score
+    needs: mutation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          version: "0.12.23" # the uv used locally, for CI parity
+      - name: Install test dependencies
+        run: |
+          uv venv --python 3.14
+          uv pip install --python .venv/bin/python -r requirements-test.txt
+      - name: Download shard results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-shard-*
+          path: shards
+      - name: Merge shard results
+        run: .venv/bin/python scripts/merge_mutation_results.py shards/*
+      - name: Check mutation score
+        run: .venv/bin/python scripts/check_mutation_score.py
+
   hassfest:
     name: Home Assistant manifest validation
     runs-on: ubuntu-latest
