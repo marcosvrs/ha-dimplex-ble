@@ -64,9 +64,9 @@ Every run tests every mutant, in CI on pull requests and on `main`, and in the p
 
 #### Shards in CI
 
-CI splits the run over four parallel `mutation` jobs. Each job passes its shard's patterns to the script, which then tests only those mutants and skips the score check. [`scripts/mutation_shards.py`](../../scripts/mutation_shards.py) lists the patterns, about 1,150 mutants per shard. The `mutation-score` job downloads the `.meta` result files of all shards, merges them with [`scripts/merge_mutation_results.py`](../../scripts/merge_mutation_results.py) and runs the score check on the merged `mutants/`.
+CI splits the run over six parallel `mutation` jobs. Each job passes its shard's patterns to the script, which then tests only those mutants and skips the score check. [`scripts/mutation_shards.py`](../../scripts/mutation_shards.py) lists the patterns. CI waits for the slowest shard, so the shards are balanced by time, not by count: `link.py` is the slowest module per mutant, so its functions are split over three shards by the first letters of their names. The `mutation-score` job downloads the `.meta` result files of all shards, merges them with [`scripts/merge_mutation_results.py`](../../scripts/merge_mutation_results.py) and runs the score check on the merged `mutants/`.
 
-The merge fails unless every mutant belongs to exactly one shard's patterns, has a result in exactly one shard, and all four shards are present. When you add a module, add it to a shard in `scripts/mutation_shards.py`; the merge tells you which mutants no shard covers.
+The merge fails unless every mutant belongs to exactly one shard's patterns, has a result in exactly one shard, and every shard is present. When you add a module, or a class to `link.py`, add it to a shard in `scripts/mutation_shards.py`; the merge tells you which mutants no shard covers.
 
 To test one module while writing tests, run mutmut on it alone:
 
