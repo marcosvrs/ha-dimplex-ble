@@ -84,10 +84,49 @@ A BLE teardown/restart state machine exists in the time/RTC module (function
   through `0x400F0BB0`.
 - The request flag is set after a factory reset.
 - Other `ble_deinit` callers: boot-time settings validation (`0x400E9DBE`) and
-  two front-panel menu functions. None of these runs during normal polling.
+  one front-panel menu function, `0x400D8540`, which also re-enables BLE
+  (Ghidra, section 2.4; the earlier capstone count of two menu functions was
+  its two call sites). None of these runs during normal polling.
 - `ble_deinit` and `ble_reinit` take a shared semaphore with a 3 s timeout
   (`Deinit Wait Semaphore failed`, `BLE reinit Wait Semaphore failed`) and only
   log a failure of each Bluedroid/controller step.
+
+### 2.4 Ghidra cross-check (2026-12-04)
+
+Sections 2.1–2.3 came from a capstone disassembly, which misses calls made
+through function pointers. The image was re-analysed with Ghidra 12.2
+(Xtensa LE, the six segments wrapped in an ELF).
+
+Method: for each function below, Ghidra's references (calls and data
+references, which include literal-pool entries used for callbacks), plus a
+search of the whole image for the function's address as a little-endian word,
+to catch tables Ghidra did not mark. Then the reverse call tree of each
+function, six levels deep.
+
+Limit: an address computed at run time (a base plus an offset, or a value
+built in a register) would not show up. None was seen near these functions,
+but this method cannot rule one out. The **VERIFIED** labels below mean
+"verified for direct calls and stored addresses".
+
+- `0x400F66BC` is `esp_ble_gap_start_advertising`: it returns
+  `ESP_ERR_INVALID_STATE` (`0x103`) unless Bluedroid is enabled, then posts the
+  GAP "start advertising" request. Its only callers are the boot path in the
+  GAP handler (`0x400F536E`) and the disconnect case in the GATTS handler
+  (`0x400F517D`). No table or pointer holds its address. **VERIFIED**
+- The GATTS disconnect case (event `0xF`) logs the reason, calls `0x400F0AE4`
+  and restarts advertising, for every reason. **VERIFIED**
+- `esp_ble_gap_disconnect` (`0x400F6AEC`) has one caller, the "write ble
+  disconnect request" handler. **VERIFIED**
+- Bluetooth teardown (`ble_deinit` through the wrapper `0x400F0AB0`) and
+  re-enable (`0x400F0BB0`) are reached only from boot (`0x400E9C78`), the
+  state machine of section 2.3 (`0x400E9F80`, called from the main loop) and
+  one front-panel menu function (`0x400D8540`). **VERIFIED**
+- The 10 ms system tick and the other timer callbacks stored by the Bluetooth
+  module (`0x400F2920`, `0x400F292C`, `0x400F3354`) reach none of the
+  functions above. **VERIFIED**
+
+So, within that limit, nothing in the firmware restarts advertising except a
+delivered disconnect event, and that restart is tried once.
 
 ## 3. Bench reproduction
 
@@ -157,6 +196,36 @@ reason=0x100, freeing slot`, `hcif disc complete ... rsn 0x3e`: ESPHome frees
 the slot as if the connection had failed, while its Bluetooth stack still holds
 the link.
 
+### 3.2 Real heater (AM5832, 2026-12-04)
+
+The same method against a real heater: AM5832 (firmware 5.0, bonded) through a
+classic ESP32 proxy next to it that serves no other heater. The test client
+armed the responder with the real PIN, as Home Assistant does.
+
+In this installation, a test client that subscribes to a proxy's raw
+advertisements stops Home Assistant hearing heaters through that proxy (seen
+again on 4 Dec; see also `ble-esphome-load-balancing-roaming-research.md`). Home Assistant then sees
+"route not seen" for the heater and sends `dimplex_force_disconnect` every
+minute. That can end a leak before the test does, so run 3 paused the
+heater's config entry in Home Assistant.
+
+| Run | Cancel timing | Cycles | Result |
+|---|---|---|---|
+| 1 | 20–800 ms after the request, 50 % of cycles | 80 | No cancel landed after the link formed: the heater takes 0.7–9 s to connect through the proxy. No leak. |
+| 2 | 0.5–9 s, 75 % of cycles; Home Assistant still polling | 300 | 3 silences of 49–59 s. Each ended 2–7 s after one of Home Assistant's forced disconnects, while the 18 shorter silences ended at random times. This timing suggests, but does not prove, that the forced disconnects ended them. |
+| 3 | as run 2; Home Assistant's entry paused | 393 | 2 leaks, each silent for the full 310 s hold. Leak 1: `dimplex_force_disconnect` restored advertising in 0.51 s. Leak 2: an over-the-air restart of the proxy restored it; Home Assistant connected and paired 9 s after the proxy came back. |
+
+Both leaks in run 3 followed a cancel before the proxy reported the
+connection (no PIN sent), as on the bench. After a connection, the heater
+advertises again after about 3 s at the median and up to 31 s; silences of
+that length ended without help (23 in run 3).
+
+**Conclusion (VERIFIED on a real heater):** a connect cancelled mid-setup can
+leave a bonded heater silent; both leaks lasted the full 310 s hold, and the
+bench (section 3) held one for 12+ minutes. `dimplex_force_disconnect` ended
+one leak and a proxy restart ended the other. That is one observed case each,
+not a measured success rate.
+
 ## 4. Production observations (2026-11-28/29, Home Assistant debug log)
 
 - Each stall: a normal poll ending in a clean disconnect; the next poll's
@@ -171,20 +240,33 @@ the link.
 ## 5. Open questions
 
 1. Why AM1382 and AM2086 did not recover when the living-room proxy was
-   power-cycled on 3 Dec, although a proxy power cycle ends a paired leaked
-   link on the bench. Either their leaked links had already ended and the real
-   firmware failed its single advertising restart, or they stalled another
-   way. Only a real heater can answer this.
-2. Whether any of the heater's teardown/restart paths (section 2.3) runs during
-   normal operation.
+   power-cycled on 3 Dec. A proxy restart ended a leaked link on the real
+   heater once (section 3.2), which suggests they stalled another way, but
+   does not prove it. One candidate: the firmware tries its advertising
+   restart after a disconnect once and only logs a failure (section 2.4).
+   That stays a hypothesis: confirming it needs the heater's own log, which
+   is not reachable.
+
+Answered on 2026-12-04: the teardown/restart paths of section 2.3 run only at
+boot, after a factory reset and from one front-panel menu (section 2.4).
 
 ## 6. Implications
 
 - The proxy package gets `dimplex_force_disconnect`; the integration calls it
   after every failed connect and whenever the pinned proxy does not hear the
-  heater. A leaked link then costs one missed update, not days.
+  heater. This is a recovery attempt, not a guarantee: it works only if the
+  proxy runs the action, the API call succeeds (`responder.py` only logs a
+  failure), the controller drops the link, and the heater's single
+  advertising restart succeeds. When all of that holds, a leaked link costs
+  about one missed update instead of days.
 - Rebooting the heater's proxy is the step to try before power-cycling a
-  heater.
+  heater. If the heater stays silent after that, power-cycle the heater;
+  that recovered the heaters that stalled in November
+  (`esphome-ble-findings.md`).
+- Never subscribe a second client to a production proxy's raw
+  advertisements. In this installation it silenced the heaters on that proxy
+  for Home Assistant; a proxy restart (4 Dec) or a Home Assistant restart
+  (earlier) brought them back.
 - An ESPHome upstream report is warranted: a connect cancelled mid-setup frees
   the slot while the controller keeps the link, and the host re-encrypts it.
 - The firmware's single, unchecked advertising restart (section 2.1) is a
