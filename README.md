@@ -32,7 +32,7 @@ Other PLXE Series C sizes (PLX100E to PLXC300E) share the manual and controls bu
 
 You need the following before adding a heater:
 
-- **Home Assistant**: 2026.11 or newer, with the ESPHome integration
+- **Home Assistant**: 2026.12 or newer, with the ESPHome integration
 - **Bluetooth proxy**: an ESP32 running ESPHome 2026.11.0 or newer with the Dimplex PIN responder, within Bluetooth range of the heater; at most 2 heaters per proxy. See [Set up a Bluetooth proxy](docs/user/bluetooth-proxy.md).
 - **The heater's PIN**: the heater shows a 6-digit PIN on its display while Home Assistant pairs; you type it once
 - **No phone app connected**: the heater accepts one Bluetooth connection at a time, so close ConfigR or the Dimplex app
