@@ -46,6 +46,10 @@ Each proxy has 3 Bluetooth connection slots, shared with every other Bluetooth d
 
 Keep at most 2 heaters per ESP32-S3 proxy. With 3, the proxy refuses one heater after every Home Assistant restart ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)).
 
+## Keep other apps off the proxy
+
+Don't let another app or script subscribe to a proxy's Bluetooth advertisements, for example a scanner tool. On the tested setup this stopped Home Assistant hearing the heaters on that proxy, and they showed as not responding until the proxy or Home Assistant restarted. Reading the proxy's logs is safe.
+
 ## Keep the PIN private
 
 Home Assistant stores the PIN you type in its configuration storage so it can restore the pairing without you. A heater added on a proxy that was already paired with it stores no PIN; if that pairing is lost, Home Assistant asks for the PIN. The PIN never appears in this integration's logs or diagnostics, and the integration blanks it from the `aioesphomeapi.connection` debug log.
