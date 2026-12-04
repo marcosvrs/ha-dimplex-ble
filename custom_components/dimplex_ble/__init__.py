@@ -113,10 +113,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> b
     device_info = device_info_for_coordinator(coordinator)
     dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id,
-        identifiers=device_info["identifiers"],
-        connections=device_info["connections"],
-        manufacturer=device_info["manufacturer"],
-        name=device_info["name"],
+        identifiers=device_info.identifiers,
+        connections=device_info.connections,
+        manufacturer=device_info.manufacturer,
+        name=device_info.name,
     )
     await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -137,8 +137,8 @@ def _async_sync_device(hass: HomeAssistant, coordinator: DimplexCoordinator) -> 
     for device in dr.async_entries_for_config_entry(
         registry, coordinator.config_entry.entry_id
     ):
-        if info["sw_version"] and device.sw_version != info["sw_version"]:
-            registry.async_update_device(device.id, sw_version=info["sw_version"])
+        if info.sw_version and device.sw_version != info.sw_version:
+            registry.async_update_device(device.id, sw_version=info.sw_version)
 
 
 @callback

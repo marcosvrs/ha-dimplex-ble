@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from bleak.exc import BleakError
 from conftest import ADDRESS, PIN, PROXY, FakeClient, FakeProxy, gatt_failure
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.dimplex_ble import link as link_module
 from custom_components.dimplex_ble import ota

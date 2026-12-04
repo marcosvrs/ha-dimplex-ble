@@ -17,7 +17,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
@@ -44,8 +44,6 @@ from custom_components.dimplex_ble.protocol import SOUND
 from custom_components.dimplex_ble.schedule_keeper import pending_issue_id
 from custom_components.dimplex_ble.stall import silent_since, stall_issue_id
 
-# The climate entity uses the native_* climate API of HA 2026.11; the pinned test
-# harness (HA 2026.10) cannot add it, so availability is observed on the select.
 UNIT = "select.dimplex_panel_heater_am6532_display_temperature_unit"
 
 

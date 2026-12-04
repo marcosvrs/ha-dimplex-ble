@@ -17,7 +17,7 @@ from conftest import FakeProxy, add_settings
 from homeassistant.components.climate import ClimateEntityFeature, HVACMode
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 from test_connection_mode import make_entry, setup
 from test_entities import ADDRESS, PROXY, make_coordinator, snapshot
 

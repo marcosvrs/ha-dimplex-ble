@@ -12,7 +12,7 @@ from aioesphomeapi.core import APIConnectionError
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.dimplex_ble.const import PASSKEY_REQUEST_EVENT
 from custom_components.dimplex_ble.protocol import gatt_uuid_candidates
@@ -469,7 +469,7 @@ def gatt_failure(att: int) -> BleakError:
 
 def add_settings(hass, data=None, **options):
     """The integration-level Dimplex entry (shared settings, optional sign-in)."""
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant.common import MockConfigEntry
 
     from custom_components.dimplex_ble.const import DOMAIN
     from custom_components.dimplex_ble.settings import SETTINGS_UNIQUE_ID

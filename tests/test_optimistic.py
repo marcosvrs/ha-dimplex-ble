@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bleak.exc import BleakError
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 from test_connection_mode import make_entry, setup
 from test_coordinator import FakeLink, no_boost_settle  # noqa: F401 (autouse)
 from test_entities import snapshot

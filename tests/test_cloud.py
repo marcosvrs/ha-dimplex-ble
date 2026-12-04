@@ -37,7 +37,7 @@ def sign_in_page(
     aioclient_mock.post(SELF_ASSERTED, text=json.dumps({"status": status}))
 
     async def confirmed(method, url, data):
-        from pytest_homeassistant_custom_component.test_util.aiohttp import (
+        from pytest_homeassistant.test_util.aiohttp import (
             AiohttpClientMockResponse,
         )
 

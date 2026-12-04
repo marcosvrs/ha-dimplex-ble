@@ -12,11 +12,13 @@ uv pip install --python .venv/bin/python -r requirements-test.txt
 .venv/bin/pre-commit install
 ```
 
-The first two lines match the CI install step exactly. The third line installs both git hooks that `.pre-commit-config.yaml` names in `default_install_hook_types`: the pre-commit hook and the pre-push hook. `requirements-test.txt` pins pytest, `pytest-homeassistant-custom-component`, coverage, mutmut, mypy, Ruff, pre-commit and aioesphomeapi.
+The first two lines match the CI install step exactly. The third line installs both git hooks that `.pre-commit-config.yaml` names in `default_install_hook_types`: the pre-commit hook and the pre-push hook. `requirements-test.txt` pins pytest, `pytest-homeassistant[bluetooth]`, coverage, mutmut, mypy, Ruff, pre-commit and aioesphomeapi.
 
 ### Test harness version
 
-`pytest-homeassistant-custom-component` pins an older Home Assistant than the integration targets. That harness cannot add the climate entity, because the entity uses the newer `native_*` climate interface. Tests therefore observe availability on other entities, such as the display unit select (see the comment at the top of `tests/test_runtime.py`).
+Tests use Home Assistant's own `pytest-homeassistant` package. Its version equals the Home Assistant version it installs, so tests run on the release in `hacs.json`, the minimum the integration supports. When you raise that minimum, raise the package pin to the same version.
+
+`pyproject.toml` turns off the respx pytest plugin (`-p no:respx`), as the package's documentation requires: Home Assistant must install its httpx alias before respx loads.
 
 ## Quality gates
 

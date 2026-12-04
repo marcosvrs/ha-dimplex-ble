@@ -11,7 +11,7 @@ from homeassistant.components.climate.const import PRESET_AWAY
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.dimplex_ble.climate import TARGET_CHECK, DimplexClimate
 from custom_components.dimplex_ble.const import (
@@ -144,21 +144,21 @@ def test_rule_entity_device_identity_is_stable_and_does_not_expose_proxy(hass):
     )
     entity = DimplexClimate(coordinator)
     assert entity.unique_id == "aa:bb:cc:dd:ee:20_heater"
-    assert entity.device_info["identifiers"] == {(DOMAIN, "aa:bb:cc:dd:ee:20")}
-    assert entity.device_info["connections"] == {("bluetooth", "aa:bb:cc:dd:ee:20")}
-    assert entity.device_info["name"] == "Dimplex Heater 1"
-    assert entity.device_info["manufacturer"] == MANUFACTURER == "Dimplex"
-    assert entity.device_info["model"] == "PLX050E Series C"
-    assert entity.device_info["model_id"] == "PLX050E"
-    assert entity.device_info["sw_version"] == "UI 1.7 / RF 5"
+    assert entity.device_info.identifiers == {(DOMAIN, "aa:bb:cc:dd:ee:20")}
+    assert entity.device_info.connections == {("bluetooth", "aa:bb:cc:dd:ee:20")}
+    assert entity.device_info.name == "Dimplex Heater 1"
+    assert entity.device_info.manufacturer == MANUFACTURER == "Dimplex"
+    assert entity.device_info.model == "PLX050E Series C"
+    assert entity.device_info.model_id == "PLX050E"
+    assert entity.device_info.sw_version == "UI 1.7 / RF 5"
     assert PROXY not in str(entity.device_info)
 
 
 def test_rule_device_model_is_unknown_before_the_first_poll(hass):
     _, coordinator = make_coordinator(hass)
     entity = DimplexClimate(coordinator)
-    assert entity.device_info["name"] == "Dimplex Heater 1"
-    assert entity.device_info["model"] is None
+    assert entity.device_info.name == "Dimplex Heater 1"
+    assert entity.device_info.model is None
 
 
 def test_rule_climate_uses_ha_temperature_limits_without_reported_snapshot(hass):
