@@ -1,4 +1,4 @@
-coverage==7.16.2
+coverage==7.18.0
 mutmut==3.8.1
 mypy==2.4.1
 pytest==9.2.0
