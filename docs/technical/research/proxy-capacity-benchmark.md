@@ -1,0 +1,126 @@
+# Proxy capacity benchmark: how many heaters one proxy serves
+
+Question: how many heaters can one ESPHome Bluetooth proxy serve at the 60 s poll, on an ESP32-S3 and on a classic ESP32, and what raises that number?
+
+Short answer:
+
+- One proxy runs one connect and pairing at a time. That step is the bottleneck, not the 3 connection slots.
+- An ESP32-S3 sustained 9.5 polls per minute with today's poll and 13.8 with a faster poll (below). A classic ESP32 sustained 7.7 with today's poll.
+- With headroom for commands, retries and missed polls, plan about 6 heaters per S3 proxy today, and about 9 with the faster poll. These are estimates from 5 real heaters, not measurements with 6 or 9.
+- The biggest gains are a faster poll (set connection parameters, send independent reads together) and a shorter connect.
+
+Evidence labels: **MEASURED** = run on real heaters on 2026-12-04/05; **FIRMWARE** = read in the heater firmware with Ghidra (method in [heater-firmware-ble-analysis.md](heater-firmware-ble-analysis.md)); **SOURCE** = read in the installed ESPHome 2026.11.2 or ESP-IDF configuration; **ESTIMATE** = derived, not measured.
+
+## 1. Setup
+
+- Proxies: the living-room ESP32-S3 (14:c1:9f:22:4c:d8) and the kitchen classic ESP32 (b0:a7:32:f3:47:34), both ESPHome 2026.11.2 with the Dimplex PIN responder, `max_connections: 4`, `connection_slots: 3`, Wi-Fi.
+- Heaters: AM2086, AM1382, AM8224, AM6532, AM5832, all bonded to the proxy under test.
+- Home Assistant's 5 heater entries were disabled during the runs, so its polls did not collide.
+- A script on a Mac talked to the proxy's native API with `aioesphomeapi` 46.30.0, like Home Assistant does. One poll copied the integration's poll: connect, pair, 15 plain reads, 4 selector write-and-read pairs, disconnect.
+- The proxy answers connection requests only to the API client that subscribes to advertisements. The script therefore took the subscription, and Home Assistant had to restart afterwards to get it back.
+- The script holds one lock per proxy across connect and pairing, like the integration's `_security_lock`. Without it the runs failed (section 4).
+
+## 2. Where a poll spends its time (S3, MEASURED)
+
+Sequential cached polls, 20 polls over 5 heaters:
+
+| Step | p50 | Range |
+| --- | --- | --- |
+| Connect | 2.9 s | 0.4-11.3 s |
+| Pair (encrypt with the stored bond) | 0.5 s | 0.4-0.6 s |
+| 23 GATT operations | 5.0 s | 4.3-5.6 s |
+| Disconnect | 0.08 s | 0.03-0.23 s |
+| Whole poll | 8.3 s | 5.3-16.8 s |
+
+### GATT is slow because of the heater's connection parameters
+
+- The heater asks for a 12.5-37.5 ms connection interval, slave latency 4 and a 1 s supervision timeout as soon as a central connects (FIRMWARE, constant at 0x3ffbef5c, sent twice from the GATTS connect handler). With latency 4 it may skip 4 connection events, so one request can wait up to about 190 ms.
+- The heater answers reads and writes from RAM inside the GATTS callback (FIRMWARE). There is no UART round trip per read.
+- Network delay is small: ping from Home Assistant's host to the proxy averaged 20 ms during a connection (MEASURED).
+- Measured per read, one at a time: 100-500 ms. 8 reads sent together: 0.15-0.39 s in total (MEASURED).
+
+### What a faster poll gains (MEASURED, 12 polls per variant, 4 heaters)
+
+| Variant | GATT p50 |
+| --- | --- |
+| Today: one operation at a time | 5.2 s |
+| Set connection parameters after pairing (7.5-15 ms, latency 0, 4 s timeout) | 3.0 s |
+| Send the 15 plain reads together, selector pairs in parallel per characteristic | 2.8 s |
+| Both | 2.0 s |
+
+`bleak-esphome` 4.0.0 offers `set_connection_params` on its client and takes no lock around reads or writes (SOURCE), so the integration can do both.
+
+### Connect is the other large cost
+
+The heater advertises every 1.28 s on all three channels (FIRMWARE, adv_int_min = adv_int_max = 0x0800). Connects still took 0.4-18 s. Most of that wait is on the proxy side (scan scheduling and Wi-Fi coexistence), not the heater. This benchmark did not isolate it further.
+
+## 3. Simultaneous links
+
+| Links at once | S3 cached | S3 uncached | Classic uncached |
+| --- | --- | --- | --- |
+| 2 | 6/6 ok | 6/6 ok | not run |
+| 3 | 9/9 ok | 3rd fails 3/3 | 6/6 ok |
+| 4-5 | 4th and 5th refused, no free slot | not run | not run |
+
+- On the S3, the 3rd uncached connect fails at the controller: `LE Create Connection` returns `0x0D Rejected: Resources`, ESPHome reports status 133 (MEASURED). This is [esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859) (RC-4).
+- Uncached links run service discovery at ESPHome's fast 7.5 ms interval; cached links use the medium 8.75-11.25 ms interval (SOURCE, `ble_client_state.h`). Two fast links leave the S3 controller no room to schedule a third. This mechanism is LIKELY, not proven.
+- The classic ESP32 accepted 3 uncached links.
+
+## 4. Pairing must stay serialized per proxy (MEASURED)
+
+These failures came from early versions of the script, not from the integration:
+
+- **Pairings overlapped.** The heaters start encryption themselves as soon as the link opens (FIRMWARE, in the "secure mode" branch; MEASURED, `BTM_SetEncryption busy, enqueue request` right after every connect). When two heaters connected 0.1 s apart, the second encryption stalled and failed after 30 s with `LE encryption failed (status 0x3d)`. A lock around `pair()` alone does not prevent this; the lock must cover connect and pairing together, as the integration's does.
+- **A failed encryption deletes the proxy's bond.** The proxies are built with `CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL=y` (SOURCE, generated `sdkconfig`). After each failed encryption that heater needed its PIN again; 4 or 5 heaters lost their bond on the S3 twice during the runs. In production, Home Assistant re-pairs with the stored PIN, but only after failed polls.
+- **The PIN must be armed before connecting.** AM1382 asks for the passkey the moment the link opens. When the script armed the PIN after the connect, the request went unanswered and pairing timed out with `smp_rsp_timeout state=1` on both proxies. The integration arms before connecting.
+- **A proxy reboot does not restore a lost bond.** After the first failed run every pairing on the S3 timed out, also after a USB reset. Pairing again with the PIN fixed it.
+
+## 5. Sustained throughput with a link queue (MEASURED)
+
+5 heaters polled back to back, each heater waiting 10 s after its last link-down (the integration's settle time), with at most L links at once and the connect-and-pair lock.
+
+ESP32-S3, 4 min per run, 147 of 147 polls succeeded:
+
+| L | Poll | Polls/min | Poll p50 / p95 | Connect p50 | GATT p50 | Lock wait p50 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | today | 9.5 | 11.4 / 18.9 s | 5.8 s | 4.5 s | 2.0 s |
+| 2 | fast | 13.8 | 5.9 / 11.0 s | 3.5 s | 2.0 s | 1.9 s |
+| 3 | fast | 13.5 | 5.9 / 11.8 s | 3.2 s | 2.0 s | 4.5 s |
+
+Classic ESP32, 3 min per run:
+
+| L | Poll | Polls/min | Poll p50 / p95 | GATT p50 | Failures |
+| --- | --- | --- | --- | --- | --- |
+| 2 | today | 7.7 | 12.0 / 24.2 s | 6.6 s | 0 of 23 |
+| 2 | fast | 6.7 | 6.1 / 10.0 s | 3.0 s | 4 of 20, all AM6532 |
+| 3 | fast | 7.0 | 5.7 / 17.9 s | 2.6 s | 4 of 21, all AM6532 |
+
+- On the classic ESP32, AM6532 lost its new bond after one failed pairing (error 102) and then timed out for the rest of the run, holding the lock for 30 s each time. Its fast-poll throughput is therefore not comparable.
+- Each heater alone could sustain 60 / (poll + 10 s) polls per minute: 2.8 with today's poll, 3.8 with the fast poll. 5 heaters could therefore reach 14 and 19 per minute. The measured 9.5 and 13.8 are below that, so the proxy, not the heaters, set the limit.
+- A third link did not raise throughput: connect and pairing run one at a time per proxy, and the lock wait grew instead.
+
+## 6. Heaters per proxy (ESTIMATE)
+
+At the 60 s poll each heater needs 1 poll per minute. Keeping about a third of the capacity free for commands, retries after a missed poll, a Home Assistant restart and other Bluetooth devices:
+
+| Proxy | Poll | Sustained polls/min | Heaters with a third free |
+| --- | --- | --- | --- |
+| ESP32-S3 | today | 9.5 | about 6 |
+| ESP32-S3 | fast | 13.8 | about 9 |
+| Classic ESP32 | today | 7.7 | about 5 |
+
+Every heater must also be heard well by its proxy; radio range is not part of this estimate.
+
+## 7. What raises the number, in order
+
+1. **Keep the connect-and-pair lock and add the link queue** (PR B). Limit 2 links per proxy: it avoids the S3's 3rd-uncached-link refusal, and a 3rd link added no throughput.
+2. **Make the poll faster** (PR D): call `set_connection_params` (7.5-15 ms, latency 0) after pairing, send independent reads together, and read the static fields once. Measured: GATT 5.2 s to 2.0 s, throughput 9.5 to 13.8 polls per minute.
+3. **Keep the bond after a failed encryption** (PR C): set `CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL: "n"` in the proxy's `sdkconfig_options`, and test it on one proxy first. Today one failed encryption costs a re-pairing with the PIN.
+4. **Shorten the connect**. It is now the largest part of the time the lock is held. Not measured here: an Ethernet board, which removes Wi-Fi coexistence, and the proxy's scan parameters.
+
+## 8. Not covered
+
+- More than 5 heaters on one proxy; the numbers above 5 are estimates.
+- Firmware variants with more connection slots (`max_connections` 5); not needed once the queue limits links to 2.
+- Commands, OTA and commissioning during the soak.
+- Long runs; each soak lasted 3-4 minutes.
