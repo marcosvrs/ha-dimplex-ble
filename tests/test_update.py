@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import ADDRESS, PIN, PROXY, add_settings
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResultType
@@ -394,6 +395,12 @@ async def test_a_refused_sign_in_starts_reauthentication(
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
 
+    # The heater itself keeps working: only firmware updates need the account.
+    assert entry.state is ConfigEntryState.LOADED
+    heater_entity = er.async_get(hass).async_get_entity_id(
+        "climate", DOMAIN, f"{ADDRESS.lower()}_heater"
+    )
+    assert hass.states.get(heater_entity).state != STATE_UNAVAILABLE
     assert not account(hass).signed_in
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert [f["context"]["source"] for f in flows] == ["reauth"]
