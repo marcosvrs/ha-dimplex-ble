@@ -6,7 +6,7 @@ Short answer:
 
 - One proxy runs one connect and pairing at a time. That step is the bottleneck, not the 3 connection slots.
 - An ESP32-S3 sustained 9.5 polls per minute with today's poll and 13.8 with a faster poll (below). A classic ESP32 sustained 7.7 with today's poll.
-- With headroom for commands, retries and missed polls, plan about 6 heaters per S3 proxy today, and about 9 with the faster poll. These are estimates from 5 real heaters, not measurements with 6 or 9.
+- Keeping a third of that free, about 6 heaters per S3 proxy today and about 9 with the faster poll. These are planning estimates from 5 real heaters and short soaks without the startup reads; they are not measured with 6 or 9 heaters (section 6).
 - The biggest gains are a faster poll (set connection parameters, send independent reads together) and a shorter connect.
 
 Evidence labels: **MEASURED** = run on real heaters on 2026-12-04/05; **FIRMWARE** = read in the heater firmware with Ghidra (method in [heater-firmware-ble-analysis.md](heater-firmware-ble-analysis.md)); **SOURCE** = read in the installed ESPHome 2026.11.2 or ESP-IDF configuration; **ESTIMATE** = derived, not measured.
@@ -32,12 +32,13 @@ Sequential cached polls, 20 polls over 5 heaters:
 | Disconnect | 0.08 s | 0.03-0.23 s |
 | Whole poll | 8.3 s | 5.3-16.8 s |
 
-### GATT is slow because of the heater's connection parameters
+### Why GATT is slow
 
 - The heater asks for a 12.5-37.5 ms connection interval, slave latency 4 and a 1 s supervision timeout as soon as a central connects (FIRMWARE, constant at 0x3ffbef5c, sent twice from the GATTS connect handler). With latency 4 it may skip 4 connection events, so one request can wait up to about 190 ms.
 - The heater answers reads and writes from RAM inside the GATTS callback (FIRMWARE). There is no UART round trip per read.
 - Network delay is small: ping from Home Assistant's host to the proxy averaged 20 ms during a connection (MEASURED).
 - Measured per read, one at a time: 100-500 ms. 8 reads sent together: 0.15-0.39 s in total (MEASURED).
+- The parameters the link actually ran at were not captured. That the heater's latency-4 request causes the slow reads is LIKELY: setting latency 0 after pairing made single reads a steady ~100 ms (MEASURED), but that does not prove what the baseline link used.
 
 ### What a faster poll gains (MEASURED, 12 polls per variant, 4 heaters)
 
@@ -52,17 +53,17 @@ Sequential cached polls, 20 polls over 5 heaters:
 
 ### Connect is the other large cost
 
-The heater advertises every 1.28 s on all three channels (FIRMWARE, adv_int_min = adv_int_max = 0x0800). Connects still took 0.4-18 s. Most of that wait is on the proxy side (scan scheduling and Wi-Fi coexistence), not the heater. This benchmark did not isolate it further.
+The heater advertises every 1.28 s on all three channels (FIRMWARE, adv_int_min = adv_int_max = 0x0800). Cached connects in the soak runs took 0.2-18 s; one uncached connect in a burst took 24.8 s (MEASURED). With a 1.28 s advertising interval, a wait this long is LIKELY on the proxy side (scan scheduling, Wi-Fi coexistence), but this benchmark did not capture scan timing and did not isolate it.
 
 ## 3. Simultaneous links
 
 | Links at once | S3 cached | S3 uncached | Classic uncached |
 | --- | --- | --- | --- |
 | 2 | 6/6 ok | 6/6 ok | not run |
-| 3 | 9/9 ok | 3rd fails 3/3 | 6/6 ok |
+| 3 | 9/9 ok | 3rd poll fails 3/3 (below) | 6/6 ok |
 | 4-5 | 4th and 5th refused, no free slot | not run | not run |
 
-- On the S3, the 3rd uncached connect fails at the controller: `LE Create Connection` returns `0x0D Rejected: Resources`, ESPHome reports status 133 (MEASURED). This is [esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859) (RC-4).
+- On the S3, 2 of the 3 failed 3rd polls failed at the controller: `LE Create Connection` returned `0x0D Rejected: Resources`, and ESPHome reported status 133 (MEASURED). This matches [esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859) (RC-4). In the third, AM8224 connected and then its pairing timed out; that run had no pairing lock, so it may be the overlap failure of section 4 instead.
 - Uncached links run service discovery at ESPHome's fast 7.5 ms interval; cached links use the medium 8.75-11.25 ms interval (SOURCE, `ble_client_state.h`). Two fast links leave the S3 controller no room to schedule a third. This mechanism is LIKELY, not proven.
 - The classic ESP32 accepted 3 uncached links.
 
@@ -101,7 +102,7 @@ Classic ESP32, 3 min per run:
 
 ## 6. Heaters per proxy (ESTIMATE)
 
-At the 60 s poll each heater needs 1 poll per minute. Keeping about a third of the capacity free for commands, retries after a missed poll, a Home Assistant restart and other Bluetooth devices:
+At the 60 s poll each heater needs 1 poll per minute. Keeping about a third of the capacity free for commands, retries after a missed poll and other Bluetooth devices is a planning assumption, not a measured margin:
 
 | Proxy | Poll | Sustained polls/min | Heaters with a third free |
 | --- | --- | --- | --- |
@@ -109,7 +110,10 @@ At the 60 s poll each heater needs 1 poll per minute. Keeping about a third of t
 | ESP32-S3 | fast | 13.8 | about 9 |
 | Classic ESP32 | today | 7.7 | about 5 |
 
-Every heater must also be heard well by its proxy; radio range is not part of this estimate.
+Not in this estimate:
+
+- Startup and periodic reads. After a Home Assistant restart the integration also reads the slow settings and 21 schedule days per heater, each with a selector write and read. The soaks ran only the regular poll, so whether a restart with 6 or 9 heaters fits is not known.
+- Radio range: every heater must be heard well by its proxy.
 
 ## 7. What raises the number, in order
 
@@ -122,5 +126,6 @@ Every heater must also be heard well by its proxy; radio range is not part of th
 
 - More than 5 heaters on one proxy; the numbers above 5 are estimates.
 - Firmware variants with more connection slots (`max_connections` 5); not needed once the queue limits links to 2.
-- Commands, OTA and commissioning during the soak.
+- Commands, OTA, commissioning and the startup reads during the soak.
+- The negotiated connection parameters and the proxy's scan timing during connects.
 - Long runs; each soak lasted 3-4 minutes.
