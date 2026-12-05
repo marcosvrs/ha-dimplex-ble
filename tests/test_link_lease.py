@@ -225,3 +225,20 @@ async def test_a_proxy_that_does_not_report_its_slots_gets_two_links(
     await asyncio.gather(*polls)
 
     assert opened == 2
+
+
+async def test_a_heater_waiting_while_the_proxy_api_reconnects_uses_the_new_connection(
+    hass, fake_bt
+) -> None:
+    proxy = one_link_proxy(fake_bt)
+    proxy.read_gate = hass.loop.create_future()
+    first = poll(hass, proxy, ADDRESSES[0])
+    await spin()
+    waiting = poll(hass, proxy, ADDRESSES[1])
+    await spin()
+
+    proxy.reconnect_api()
+    proxy.read_gate.set_result(None)
+    await asyncio.gather(first, waiting)
+
+    assert connected_order(proxy) == ADDRESSES[:2]

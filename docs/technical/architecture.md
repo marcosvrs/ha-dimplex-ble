@@ -108,7 +108,7 @@ After a [force-disconnect](#force-disconnect-after-a-leaked-link) the link also 
 
 A proxy holds at most 2 links at once (`PROXY_LINKS`). An ESP32-S3 controller refuses a third link that has no GATT cache. That happened after Home Assistant restarts, when every heater connected at once (RC-4, [benchmark](research/proxy-capacity-benchmark.md) section 3). `_ProxyLinks` in [`link.py`](../../custom_components/dimplex_ble/link.py) leases the links:
 
-- A heater takes a lease after the settle wait and the route check, before the security lock. It returns the lease once its link is down, or at once when no link came up. The disconnect runs to its end, so a cancellation never returns the lease of a link that is still up. A failed disconnect still returns it: a lost lease would block the proxy, while one link too many costs at most one refused connect.
+- A heater takes a lease after the settle wait, before the route check and the security lock. The route is looked up after any wait in line, so a proxy API that reconnected meanwhile is used through its new scanner. It returns the lease once its link is down, or at once when no link came up. The disconnect runs to its end, so a cancellation never returns the lease of a link that is still up. A failed disconnect still returns it: a lost lease would block the proxy, while one link too many costs at most one refused connect.
 - A connect given up midway may leave a leaked link that no slot allocation shows. The lease then goes to the background force-disconnect, which returns it once the proxy dropped the link.
 - Waiters get a lease in arrival order. A cancelled waiter leaves the line.
 - The proxy's reported slots cap the limit, and connections of other BLE devices lower it: the lease counts the slot allocations that no lease holds. The limit never goes below 1 link, so a device that keeps its connections cannot lock every heater out.
@@ -148,8 +148,8 @@ sequenceDiagram
     participant P as ESPHome proxy
     participant H as Heater
     C->>L: async_snapshot(due settings, due programmes)
-    L->>L: wait out the settle time, check the pinned route
-    L->>L: take a link lease on the proxy
+    L->>L: wait out the settle time
+    L->>L: take a link lease on the proxy, check the pinned route
     L->>L: take the proxy's security lock
     L->>P: dimplex_pin_arm(address, stored PIN) over the native API
     L->>P: connect with cached services

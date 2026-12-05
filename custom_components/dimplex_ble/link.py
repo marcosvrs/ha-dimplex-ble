@@ -639,6 +639,21 @@ class HeaterLink:
                 return client
             await self._disconnect("stale")
         await self._settle()
+        # The lease first: the route is looked up after any wait in line, so a
+        # proxy API that reconnected meanwhile is used through its new scanner.
+        await self._take_link_lease()
+        try:
+            return await self._route_and_connect(passkey, fresh=fresh)
+        except BaseException:
+            if self._client is None:  # no link came up: nothing else returns it
+                self._return_link_lease()
+            raise
+
+    async def _route_and_connect(
+        self, passkey: int | None, *, fresh: bool
+    ) -> BaseBleakClient:
+        """Connect and pair over the pinned route; the caller holds the lease."""
+        scanner = bluetooth.async_scanner_by_source(self._hass, self.source)
         route = self.route()
         if route is None:
             _LOGGER.debug(
@@ -665,13 +680,7 @@ class HeaterLink:
             raise HeaterUnavailableError("The pinned proxy does not see the heater")
         scanner, device = route
         assert scanner.connector is not None  # checked by route()
-        await self._take_link_lease()
-        try:
-            return await self._arm_connect_pair(scanner, device, passkey, fresh=fresh)
-        except BaseException:
-            if self._client is None:  # no link came up: nothing else returns it
-                self._return_link_lease()
-            raise
+        return await self._arm_connect_pair(scanner, device, passkey, fresh=fresh)
 
     async def _take_link_lease(self) -> None:
         """Wait for a free link on the proxy (FIFO; see _ProxyLinks)."""

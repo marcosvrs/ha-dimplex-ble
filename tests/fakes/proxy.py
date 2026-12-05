@@ -379,6 +379,11 @@ class FakeProxy:
     def reconnect_api(self) -> None:
         """Simulate an API reconnect: ESPHome registers a new scanner object."""
         old = self.scanner
+
+        def dead_api(device: BLEDevice, **kwargs: Any) -> FakeClient:
+            raise BleakError("the old API connection is closed")
+
+        old.connector = SimpleNamespace(client=dead_api)
         self.scanner = FakeScanner(self, slots=old.slots)
         self.scanner.free = old.free
         self.scanner.allocated = list(old.allocated)
