@@ -26,17 +26,19 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_apply_pending__mutmut_22",
         "custom_components.dimplex_ble.firmware.xǁDimplexAccountǁ__init____mutmut_5",
         "custom_components.dimplex_ble.link.x__await_to_end__mutmut_1",
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_18",
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_21",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_20",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_23",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_release_responder__mutmut_1",
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁnote_read__mutmut_9",
         "custom_components.dimplex_ble.stall.xǁStallMonitorǁ__init____mutmut_18",
         "custom_components.dimplex_ble.stall.xǁStallMonitorǁ_clear_repair__mutmut_1",
         # An initial value every path overwrites before reading it.
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_23",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_25",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_12",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_13",
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_17",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_14",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_15",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_19",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_snapshot__mutmut_3",
         "custom_components.dimplex_ble.stall.xǁStallMonitorǁ__init____mutmut_7",
         # HA fills a missing step_id with the running step, and a reauth form's name
@@ -74,6 +76,10 @@ EQUIVALENT_MUTANTS = frozenset(
         # With PROXY_LINKS = 2 and a floor of one link, counting each other
         # device twice gives the same limit: max(1, 2 - k) == max(1, 2 - 2k).
         "custom_components.dimplex_ble.link.xǁ_ProxyLinksǁ_limit__mutmut_18",
+        # Both sequences come from SNAPSHOT_FIELDS, so zip's strict check never fires.
+        "custom_components.dimplex_ble.link.x__read_snapshot__mutmut_32",
+        "custom_components.dimplex_ble.link.x__read_snapshot__mutmut_35",
+        "custom_components.dimplex_ble.link.x__read_snapshot__mutmut_36",
         # Codec names ignore case: "ASCII" decodes as "ascii".
         "custom_components.dimplex_ble.ota.x_enter_frame__mutmut_8",
         "custom_components.dimplex_ble.protocol.x_parse_snapshot__mutmut_13",
