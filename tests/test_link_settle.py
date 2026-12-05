@@ -8,8 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import ADDRESS, PIN, PROXY
+from fakes.proxy import FakeProxy, connect_failure
 
 from custom_components.dimplex_ble import link as link_module
+from custom_components.dimplex_ble.errors import HeaterUnavailableError
 from custom_components.dimplex_ble.link import HeaterLink
 
 
@@ -104,6 +106,39 @@ async def test_sleep_seam_really_sleeps(monkeypatch) -> None:
     monkeypatch.setattr(link_module.asyncio, "sleep", fake_sleep)
     await link_module._sleep(3.0)
     assert slept == [3.0]
+
+
+async def test_after_a_refused_connect_the_next_one_waits_the_settle_time(
+    hass, fake_bt, clock
+) -> None:
+    """The force-disconnect after a failed connect may drop a leaked link."""
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    link = make_link(hass)
+    proxy.connect_error = connect_failure("status 133")
+    with pytest.raises(HeaterUnavailableError):
+        await link.async_snapshot()
+    proxy.connect_error = None
+    clock.now += 4.0
+
+    await link.async_snapshot()
+
+    assert clock.sleeps == [pytest.approx(6.0)]
+
+
+async def test_after_a_leaked_link_is_dropped_the_next_connect_waits_the_settle_time(
+    hass, fake_bt, clock
+) -> None:
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    link = make_link(hass)
+    proxy.sees_heater = False
+    with pytest.raises(HeaterUnavailableError):
+        await link.async_snapshot()
+    proxy.sees_heater = True
+    clock.now += 4.0
+
+    await link.async_snapshot()
+
+    assert clock.sleeps == [pytest.approx(6.0)]
 
 
 async def test_settle_is_shared_across_instances(hass, fake_bt, clock) -> None:

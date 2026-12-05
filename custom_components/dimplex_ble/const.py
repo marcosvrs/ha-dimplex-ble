@@ -29,6 +29,10 @@ UPDATE_INTERVAL = timedelta(seconds=60)
 # Slow settings (Sound, Setback, offset) change only when someone changes them.
 SETTINGS_UPDATE_INTERVAL = timedelta(minutes=5)
 SCHEDULE_UPDATE_INTERVAL = timedelta(hours=6)
+# Simultaneous links per proxy, other BLE devices' connections included. An
+# ESP32-S3 controller refuses a third link without the GATT cache (RC-4,
+# docs/technical/research/proxy-capacity-benchmark.md section 3).
+PROXY_LINKS = 2
 PLATFORMS = (
     Platform.CALENDAR,
     Platform.CLIMATE,

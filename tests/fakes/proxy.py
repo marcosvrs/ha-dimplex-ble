@@ -309,6 +309,9 @@ class FakeProxy:
         self.clients: list[FakeClient] = []
         self.heaters: dict[str, FakeHeater] = {}
         self.bonds: set[str] = set()
+        # Most links the controller held at once, and heaters it refuses.
+        self.peak_links = 0
+        self.refused: set[str] = set()
         self.uncached_link_limit = uncached_link_limit
         # Loop turns one encryption takes (0.45 s on hardware); above 0, a
         # second connect on the proxy can overlap it.
@@ -434,11 +437,13 @@ class FakeProxy:
         heater = self.heaters.get(address)
         if self.heaters and (heater is None or not heater.advertising):
             raise connect_failure("the heater is not connectable")
+        if address in self.refused:
+            raise connect_failure(f"status {GATT_CONNECT_FAILED}")
         scanner = self.scanner
         if scanner.free is not None and scanner.free <= 0:
             raise connect_failure("no free connection slot")
         # The controller counts the links ESPHome no longer tracks too.
-        controller_links = len(scanner.allocated) + self.leaked_links
+        controller_links = self.links
         if controller_links >= scanner.slots:
             raise connect_failure(f"status {GATT_CONNECT_FAILED}")
         if (
@@ -450,7 +455,13 @@ class FakeProxy:
         if heater is not None:
             heater.open_link(self.source)
         scanner.take_slot(address)
+        self.peak_links = max(self.peak_links, self.links)
         return heater
+
+    @property
+    def links(self) -> int:
+        """Links the controller holds now, tracked or leaked."""
+        return len(self.scanner.allocated) + self.leaked_links
 
     def close_link(self, address: str, heater: FakeHeater | None = None) -> None:
         """A link ended (either side): free the slot, the heater advertises again."""

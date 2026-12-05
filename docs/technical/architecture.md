@@ -102,6 +102,19 @@ Slow settings stay due until every one of them was read. A failed settings read 
 
 The heater needs 10 seconds of quiet after a link ends before it accepts a new one (`HEATER_SETTLE_S`). A shared registry keeps each heater's last link-down time, so a command right after a poll waits up to 10 seconds. The basis is two hardware reconnects within 23 ms that failed, plus Dimplex's own guidance ([findings](research/esphome-ble-findings.md#heater-settle-time)).
 
+After a [force-disconnect](#force-disconnect-after-a-leaked-link) the link also records a link-down, because the action may have ended a leaked link. The next connect to that heater then waits out the settle time too.
+
+### Link lease per proxy
+
+A proxy holds at most 2 links at once (`PROXY_LINKS`). An ESP32-S3 controller refuses a third link that has no GATT cache. That happened after Home Assistant restarts, when every heater connected at once (RC-4, [benchmark](research/proxy-capacity-benchmark.md) section 3). `_ProxyLinks` in [`link.py`](../../custom_components/dimplex_ble/link.py) leases the links:
+
+- A heater takes a lease after the settle wait and the route check, before the security lock. It returns the lease once its link is down, or at once when no link came up.
+- Waiters get a lease in arrival order. A cancelled waiter leaves the line.
+- Connections of other BLE devices on the proxy lower the limit. The lease counts the proxy's slot allocations that no lease holds, and never goes below 1 link.
+- A wait longer than 1 second writes a `PROXY_LINK_WAIT` debug line.
+
+The lease lives in `hass.data`, so the config flow's links count too. A link the config flow keeps open for its verification snapshot keeps its lease.
+
 ### Never abandon connect or pair
 
 `connect()` and `pair()` run as their own tasks and always run to their native end, even when Home Assistant cancels the caller. Aborting a security procedure makes ESP-IDF, Espressif's development framework for the ESP32, delete the bond (RC-2). Cancelling a forming connect leaves a stale GATT record that refuses every connect until the proxy reboots (RC-3). Both root causes are in [esphome-ble-findings.md](research/esphome-ble-findings.md#verified-root-causes).
@@ -135,6 +148,7 @@ sequenceDiagram
     participant H as Heater
     C->>L: async_snapshot(due settings, due programmes)
     L->>L: wait out the settle time, check the pinned route
+    L->>L: take a link lease on the proxy
     L->>L: take the proxy's security lock
     L->>P: dimplex_pin_arm(address, stored PIN) over the native API
     L->>P: connect with cached services
@@ -146,10 +160,11 @@ sequenceDiagram
     L->>H: read the clock, write it when more than 60 s off
     L->>H: read the snapshot, due settings and due programmes
     L->>P: disconnect
+    L->>L: return the link lease
     L-->>C: snapshot, settings, schedules
 ```
 
-The responder is armed before the connect and cleared after `pair()` ends, both under the proxy's security lock. With an intact bond `pair()` re-encrypts and the responder is never asked. With a lost bond the heater asks for its passkey, and the armed PIN re-creates the bond without user action. All GATT reads happen after the lock is released, so other heaters on the same proxy can pair meanwhile.
+The responder is armed before the connect and cleared after `pair()` ends, both under the proxy's security lock. With an intact bond `pair()` re-encrypts and the responder is never asked. With a lost bond the heater asks for its passkey, and the armed PIN re-creates the bond without user action. All GATT reads happen after the lock is released, so other heaters on the same proxy can pair meanwhile, up to the link lease.
 
 ## Pairing and the PIN responder
 
