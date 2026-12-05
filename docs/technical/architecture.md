@@ -165,7 +165,7 @@ sequenceDiagram
     L-->>C: snapshot, settings, schedules
 ```
 
-The responder is armed before the connect and cleared after `pair()` ends, both under the proxy's security lock. With an intact bond `pair()` re-encrypts and the responder is never asked. With a lost bond the heater asks for its passkey, and the armed PIN re-creates the bond without user action. All GATT reads happen after the lock is released, so other heaters on the same proxy can pair meanwhile, up to the link lease.
+The responder is armed before the connect and cleared after `pair()` ends, both under the proxy's security lock. With an intact bond `pair()` re-encrypts and the responder is never asked. With a lost bond the heater asks for its passkey, and the armed PIN re-creates the bond without user action. An entry without a stored PIN (set up while the proxy already held the bond) has nothing to arm: the passkey request starts reauthentication instead. All GATT reads happen after the lock is released, so other heaters on the same proxy can pair meanwhile, up to the link lease.
 
 ## Pairing and the PIN responder
 
