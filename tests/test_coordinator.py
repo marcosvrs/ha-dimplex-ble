@@ -223,9 +223,7 @@ async def test_a_waiting_change_failing_otherwise_is_no_warning(hass, caplog) ->
     await asyncio.gather(*pending_tasks())
 
     records = [
-        r
-        for r in caplog.records
-        if r.msg == "Pending schedule for %s not written: %s"
+        r for r in caplog.records if r.msg == "Pending schedule for %s not written: %s"
     ]
     assert [r.levelno for r in records] == [logging.DEBUG]
 
@@ -505,4 +503,3 @@ async def test_a_plain_mode_change_refreshes_once_at_once(hass) -> None:
     assert link.writes == [((HEATING_MODE, manual),)]  # one write, one operation
     coordinator.async_request_refresh.assert_not_awaited()
     coordinator.async_refresh.assert_awaited_once()
-

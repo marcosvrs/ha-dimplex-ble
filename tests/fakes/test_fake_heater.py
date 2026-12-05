@@ -154,6 +154,23 @@ def test_a_read_only_characteristic_refuses_a_write() -> None:
     assert att_error_code(refused.value) == 0x01
 
 
+def test_a_write_of_the_wrong_length_is_refused() -> None:
+    heater = FakeHeater()
+
+    with pytest.raises(BleakError) as refused:
+        heater.write(BOOST_TEMPERATURE, bytes.fromhex("19"))
+
+    assert att_error_code(refused.value) == 0x0D
+
+
+def test_a_temperature_outside_the_documented_layout_does_not_decode() -> None:
+    heater = FakeHeater()
+    heater.write(BOOST_TEMPERATURE, bytes.fromhex("1901"))
+
+    with pytest.raises(AssertionError):
+        _ = heater.boost_temperature
+
+
 def test_the_next_write_can_be_rejected_once() -> None:
     heater = FakeHeater()
     heater.reject_next_write()
@@ -373,6 +390,34 @@ async def test_a_connect_cancelled_midway_leaves_the_heater_silent_until_restart
 
     assert silent
     assert proxy.hears(ADDRESS)
+    assert heater.advertising
+
+
+async def test_a_leaked_link_encrypts_like_any_link_and_an_overlapping_one_fails() -> (
+    None
+):
+    proxy = FakeProxy(force_disconnect=True)
+    heater = proxy.add_heater(FakeHeater(bonded_with=[proxy.source]))
+    proxy.encryption_turns = 10
+    proxy.connect_gate = asyncio.get_running_loop().create_future()
+    connecting = asyncio.ensure_future(connect(proxy))
+    await asyncio.sleep(0)
+    connecting.cancel()
+    await asyncio.gather(connecting, return_exceptions=True)
+    await asyncio.sleep(0)
+
+    proxy.connect_gate = None
+    other = proxy.add_heater(
+        FakeHeater(address="AA:BB:CC:DD:EE:21", bonded_with=[proxy.source])
+    )
+    with pytest.raises(BleakError) as overlapped:
+        await (await connect(proxy, other.address)).pair()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    proxy.force_disconnect(ADDRESS)
+
+    assert pair_error_code(overlapped.value) == 99
+    assert proxy.bonded_on_both_sides(heater)
     assert heater.advertising
 
 

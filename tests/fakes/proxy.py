@@ -313,6 +313,8 @@ class FakeProxy:
         # Loop turns one encryption takes (0.45 s on hardware); above 0, a
         # second connect on the proxy can overlap it.
         self.encryption_turns = 0
+        # Encryption of links the proxy no longer tracks, by heater address.
+        self._leaked_security: dict[str, asyncio.Task[None]] = {}
         self._securing: str | None = None
         # The responder's single state: (heater address, armed PIN or None).
         self.armed: tuple[str, int | None] | None = None
@@ -449,6 +451,8 @@ class FakeProxy:
     def close_link(self, address: str, heater: FakeHeater | None = None) -> None:
         """A link ended (either side): free the slot, the heater advertises again."""
         self.scanner.release_slot(address)
+        if (leaked := self._leaked_security.pop(address, None)) is not None:
+            leaked.cancel()
         if heater is None:
             return
         heater.close_link()
@@ -462,6 +466,8 @@ class FakeProxy:
         heater = self.heaters.get(address)
         if heater is not None and heater.linked_source is None:
             heater.open_link(self.source)
+            # The heater encrypts this link as it would any other.
+            self._leaked_security[address] = self.start_security(heater)
 
     def force_disconnect(self, address: str) -> None:
         """``dimplex_force_disconnect``: drop an untracked link to ``address``.

@@ -131,9 +131,7 @@ async def test_unavailable_heater_retries_setup_without_connecting(
     assert device.name == entry.title
 
 
-async def test_a_reload_names_the_device_after_the_current_title(
-    hass, fake_bt
-) -> None:
+async def test_a_reload_names_the_device_after_the_current_title(hass, fake_bt) -> None:
     """Codex review: the first setup alone can't show a lost or stale name."""
     proxy = fake_bt.add()
     proxy.sees_heater = False

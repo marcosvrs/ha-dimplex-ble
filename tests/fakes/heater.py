@@ -60,6 +60,7 @@ _PROGRAMME_BY_BYTE = {1: "out_all_day", 2: "home_all_day", 3: "user_timer"}
 ATT_INVALID_HANDLE = 0x01
 ATT_INSUFFICIENT_AUTHENTICATION = 0x05
 ATT_WRITE_NOT_PERMITTED = 0x03
+ATT_INVALID_ATTRIBUTE_LENGTH = 0x0D
 # SMP "confirm value failed": what a wrong PIN produced on hardware (errors.py).
 SMP_CONFIRM_VALUE_FAILED = 81
 
@@ -81,6 +82,12 @@ def gatt_failure(att: int) -> BleakError:
     err = BleakError(str(cause))
     err.__cause__ = cause
     return err
+
+
+def _whole_degrees(raw: bytes) -> int:
+    """protocol.md 0/0x1023 and 0/0x1028: [degC, 0]; anything else is a bad write."""
+    assert raw[1] == 0, f"not a [degC, 0] temperature: {raw.hex()}"
+    return raw[0]
 
 
 def _temperature_record(selector: int, celsius: float) -> bytes:
@@ -177,8 +184,7 @@ class FakeHeater:
 
     @property
     def target_temperature(self) -> int:
-        # protocol.md 0/0x1023: [degC, 0].
-        return self.registers[SETPOINT][0]
+        return _whole_degrees(self.registers[SETPOINT])
 
     @property
     def room_temperature(self) -> float:
@@ -221,7 +227,7 @@ class FakeHeater:
 
     @property
     def boost_temperature(self) -> int:
-        return self.registers[BOOST_TEMPERATURE][0]  # protocol.md 0/0x1028: [degC, 0]
+        return _whole_degrees(self.registers[BOOST_TEMPERATURE])
 
     @property
     def advance(self) -> bool:
@@ -312,6 +318,9 @@ class FakeHeater:
             self._write_schedule(payload)
         elif address not in self.registers or address in _READ_ONLY:
             raise gatt_failure(ATT_INVALID_HANDLE)
+        elif len(payload) != len(self.registers[address]):
+            # Every register has the fixed length protocol.md gives it.
+            raise gatt_failure(ATT_INVALID_ATTRIBUTE_LENGTH)
         elif address == BOOST_REMAINING:
             minutes = int.from_bytes(payload, "little")
             if minutes <= BOOST_MAX_MINUTES:  # longer lengths are ignored

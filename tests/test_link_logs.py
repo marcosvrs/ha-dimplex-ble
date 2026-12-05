@@ -26,7 +26,9 @@ def link_log(caplog, monkeypatch):
     caplog.set_level(logging.DEBUG, logger=link_module.__name__)
 
     def messages() -> list[str]:
-        return [r.getMessage() for r in caplog.records if r.name == link_module.__name__]
+        return [
+            r.getMessage() for r in caplog.records if r.name == link_module.__name__
+        ]
 
     return messages
 

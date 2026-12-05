@@ -167,9 +167,7 @@ async def test_an_unchanged_refresh_token_is_not_written_again(
 
 
 @pytest.mark.parametrize("settings", ["none", "no-token"])
-async def test_without_a_sign_in_no_token_is_asked_for(
-    hass, dimplex, settings
-) -> None:
+async def test_without_a_sign_in_no_token_is_asked_for(hass, dimplex, settings) -> None:
     if settings == "no-token":
         add_settings(hass, data={CONF_REFRESH_TOKEN: None})
 
@@ -566,5 +564,8 @@ async def test_an_unconfirmed_version_is_reported(
         )
     assert raised.value.translation_key == "firmware_not_confirmed"
     assert raised.value.translation_domain == DOMAIN
-    assert raised.value.translation_placeholders == {"version": "5.0", "installed": "1.7"}
+    assert raised.value.translation_placeholders == {
+        "version": "5.0",
+        "installed": "1.7",
+    }
     assert hass.states.get(entity_id(hass)).attributes["installed_version"] == "1.7"

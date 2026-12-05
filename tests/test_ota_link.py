@@ -146,7 +146,9 @@ async def test_a_lost_link_during_the_update_is_an_update_error(hass, fake_bt) -
 
     proxy.on_write = on_write
 
-    with pytest.raises(ota.UpdateError, match="^The heater dropped the link$") as raised:
+    with pytest.raises(
+        ota.UpdateError, match="^The heater dropped the link$"
+    ) as raised:
         await coordinator.link.async_flash(IMAGE)
     assert isinstance(raised.value.__cause__, BleakError)
     assert proxy.events[-1] == "disconnect"
@@ -244,9 +246,7 @@ async def test_a_heater_without_the_update_channel_is_refused(hass, fake_bt) -> 
     assert proxy.events[-1] == "disconnect"
 
 
-async def test_a_client_without_an_mtu_counts_as_the_minimum_mtu(
-    hass, fake_bt
-) -> None:
+async def test_a_client_without_an_mtu_counts_as_the_minimum_mtu(hass, fake_bt) -> None:
     class NoMtuClient(FakeClient):
         @property
         def mtu_size(self) -> int:
@@ -266,9 +266,7 @@ async def test_a_client_without_an_mtu_counts_as_the_minimum_mtu(
 
 
 @pytest.mark.parametrize(("mtu", "fits"), [(247, True), (246, False)])
-async def test_a_row_and_its_frame_need_an_mtu_of_247(
-    hass, fake_bt, mtu, fits
-) -> None:
+async def test_a_row_and_its_frame_need_an_mtu_of_247(hass, fake_bt, mtu, fits) -> None:
     proxy = ota_heater(fake_bt.add())
     proxy.fresh_mtu = mtu
     coordinator = await setup(hass)
