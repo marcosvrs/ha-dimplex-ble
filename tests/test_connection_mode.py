@@ -272,9 +272,7 @@ async def test_a_repair_cleared_by_a_sighting_is_raised_again(
 
     assert not ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
     [cleared] = [r for r in caplog.records if r.levelno == logging.INFO]
-    assert cleared.getMessage() == (
-        f"Heater {ADDRESS} responds again; repair cleared"
-    )
+    assert cleared.getMessage() == (f"Heater {ADDRESS} responds again; repair cleared")
 
     monitor.async_link_lost(proxy.scanner)
     await advance(hass, 2 * STALL_WINDOW + 2)

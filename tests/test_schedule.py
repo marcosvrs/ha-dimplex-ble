@@ -829,9 +829,7 @@ async def test_the_pending_repair_names_the_heater(hass, fake_bt) -> None:
 
     coordinator.schedule_keeper.queue("user_timer", {0: SAVED})
 
-    assert pending_issue(hass, entry).translation_placeholders == {
-        "name": entry.title
-    }
+    assert pending_issue(hass, entry).translation_placeholders == {"name": entry.title}
 
 
 async def get_schedule(hass, entry) -> dict:

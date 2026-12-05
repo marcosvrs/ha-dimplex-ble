@@ -250,7 +250,9 @@ def test_a_malformed_reply_names_its_bytes() -> None:
 
 def test_the_enter_frame_carries_only_the_four_ep_digits() -> None:
     longer = ota.Image("EP42139", "5.0", bytes(10))
-    assert ota.enter_frame(longer) == ota.enter_frame(ota.Image("EP4213", "5.0", bytes(10)))
+    assert ota.enter_frame(longer) == ota.enter_frame(
+        ota.Image("EP4213", "5.0", bytes(10))
+    )
 
 
 def zip_with(config: object, files: dict[str, bytes] | None = None) -> bytes:
@@ -273,7 +275,10 @@ IMAGE_NAME = "EP4213_IUI_5_0_PRD_240514.bin"
     ("zip_bytes", "message"),
     [
         (b"not a zip", "Not a Dimplex firmware release"),
-        (zip_with({"ota_file_structure": []}), "Only single-image releases are supported"),
+        (
+            zip_with({"ota_file_structure": []}),
+            "Only single-image releases are supported",
+        ),
         (release(esp_image(), module="ACC"), "Not a heater display-firmware image"),
         (zip_with(single(version="1")), "Not a heater display-firmware image"),
         (release(esp_image()), "Image is for EP4213, the heater is EP9999"),
@@ -281,13 +286,25 @@ IMAGE_NAME = "EP4213_IUI_5_0_PRD_240514.bin"
             zip_with(single(filename="EP9999_a.bin", version="1")),
             "The image named in the release is missing",
         ),
-        (release(b"\0" * 100, filename="EP9999_a.bin"), "Not an ESP32 app image with a hash"),
+        (
+            release(b"\0" * 100, filename="EP9999_a.bin"),
+            "Not an ESP32 app image with a hash",
+        ),
         (
             release(esp_image()[:-1] + b"\0", filename="EP9999_a.bin"),
             "The image is corrupt (SHA-256 mismatch)",
         ),
     ],
-    ids=["not-zip", "no-image", "not-ui", "no-name", "other-ep", "missing", "not-esp", "bad-hash"],
+    ids=[
+        "not-zip",
+        "no-image",
+        "not-ui",
+        "no-name",
+        "other-ep",
+        "missing",
+        "not-esp",
+        "bad-hash",
+    ],
 )
 def test_a_refused_release_says_why(zip_bytes: bytes, message: str) -> None:
     """The reason reaches the user in the failed-update error."""
