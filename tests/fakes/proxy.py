@@ -509,12 +509,15 @@ class FakeProxy:
             self._leaked_security[address] = self.start_security(heater)
 
     def force_disconnect(self, address: str) -> None:
-        """``dimplex_force_disconnect``: drop an untracked link to ``address``.
+        """``dimplex_force_disconnect``: drop any link to ``address``.
 
-        The firmware (planned) refuses an address it holds a tracked link to.
+        Like ``esp_ble_gap_disconnect`` in the firmware, it ends a link ESPHome
+        tracks too; bleak-esphome then reports the link-down.
         """
-        if any(c.is_connected and c.device.address == address for c in self.clients):
-            return
+        for client in list(self.clients):
+            if client.is_connected and client.device.address == address:
+                client.link_lost()
+                return
         heater = self.heaters.get(address)
         if heater is not None and heater.linked_source == self.source:
             self.close_link(address, heater)
