@@ -54,7 +54,8 @@ SHARDS: tuple[tuple[str, ...], ...] = (
             )
         ),
     ),
-    (f"{LINK}.x_*", f"{METHOD}__*"),  # module functions and dunder methods
+    # module functions, dunder methods and the proxy link lease
+    (f"{LINK}.x_*", f"{METHOD}__*", f"{LINK}.xǁ_ProxyLinksǁ*"),
     (f"{METHOD}_[a-df-z]*",),  # private methods except _e...
     (f"{METHOD}_e*", f"{METHOD}[a-z]*"),  # _ensure_link and the public methods
 )

@@ -707,6 +707,7 @@ async def test_link_state_lives_under_the_integration_data(hass, fake_bt) -> Non
     data = hass.data[DOMAIN]
     assert list(data["security_locks"]) == [PROXY]
     assert list(data["link_down"]) == [ADDRESS]
+    assert list(data["proxy_links"]) == [PROXY]
 
 
 def test_each_proxy_has_its_own_security_lock(hass) -> None:
@@ -780,7 +781,7 @@ async def test_a_held_link_lost_without_a_listener_is_harmless(hass, fake_bt) ->
     assert not link.connected
 
 
-async def test_connect_pair_and_responder_tasks_are_named_after_the_heater(
+async def test_connect_pair_responder_and_disconnect_tasks_are_named_after_the_heater(
     hass, fake_bt, monkeypatch
 ) -> None:
     fake_bt.add()
@@ -799,6 +800,7 @@ async def test_connect_pair_and_responder_tasks_are_named_after_the_heater(
         f"dimplex_ble connect {ADDRESS}",
         f"dimplex_ble pair {ADDRESS}",
         f"dimplex_ble responder clear {ADDRESS}",
+        f"dimplex_ble disconnect {ADDRESS}",
     ]
 
 

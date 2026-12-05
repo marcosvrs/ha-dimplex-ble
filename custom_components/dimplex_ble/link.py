@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Any, TypedDict
@@ -23,7 +24,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from . import ota, responder
-from .const import DOMAIN
+from .const import DOMAIN, PROXY_LINKS
 from .errors import (
     CharacteristicError,
     HeaterUnavailableError,
@@ -86,6 +87,74 @@ def _security_lock(hass: HomeAssistant, source: str) -> asyncio.Lock:
         "security_locks", {}
     )
     return locks.setdefault(source, asyncio.Lock())
+
+
+class _ProxyLinks:
+    """FIFO lease on one proxy's links, so it never holds more than PROXY_LINKS.
+
+    The proxy's reported slots cap the limit, and connections of other BLE
+    devices (its slot allocations that no lease holds) lower it, never below
+    one link. A waiter is woken when a lease is returned. Each lease has its
+    own owner token, so a lease handed to a cleanup task stays apart from the
+    heater's next one.
+    """
+
+    def __init__(self, hass: HomeAssistant, source: str) -> None:
+        self._hass = hass
+        self._source = source
+        self._held: dict[object, str] = {}
+        self._waiters: deque[tuple[object, str, asyncio.Future[None]]] = deque()
+
+    def _limit(self) -> int:
+        scanner = bluetooth.async_scanner_by_source(self._hass, self._source)
+        allocations = scanner.get_allocations() if scanner is not None else None
+        if allocations is None or allocations.slots <= 0:
+            return PROXY_LINKS  # the proxy does not report its slots
+        ours = set(self._held.values())
+        others = sum(
+            1 for address in allocations.allocated if address.upper() not in ours
+        )
+        # Never below one link: a device that keeps its connections would
+        # otherwise lock every heater out. A refused connect recovers.
+        return max(1, min(PROXY_LINKS, allocations.slots) - others)
+
+    def _has_room(self) -> bool:
+        return len(self._held) < self._limit()
+
+    async def acquire(self, owner: object, address: str) -> None:
+        """Wait in line for a link; a cancelled waiter leaves the line."""
+        if not self._waiters and self._has_room():
+            self._held[owner] = address
+            return
+        waiter = self._hass.loop.create_future()
+        entry = (owner, address, waiter)
+        self._waiters.append(entry)
+        try:
+            await waiter
+        except asyncio.CancelledError:
+            if waiter.cancelled():
+                with suppress(ValueError):
+                    self._waiters.remove(entry)
+            else:
+                self.release(owner)  # granted, but the owner gave up
+            raise
+
+    def release(self, owner: object) -> None:
+        """Return ``owner``'s lease and wake the next in line."""
+        del self._held[owner]
+        while self._waiters and self._has_room():
+            owner, address, waiter = self._waiters.popleft()
+            if waiter.done():
+                continue  # cancelled; acquire() is unwinding
+            self._held[owner] = address
+            waiter.set_result(None)
+
+
+def _proxy_links(hass: HomeAssistant, source: str) -> _ProxyLinks:
+    leases: dict[str, _ProxyLinks] = hass.data.setdefault(DOMAIN, {}).setdefault(
+        "proxy_links", {}
+    )
+    return leases.setdefault(source, _ProxyLinks(hass, source))
 
 
 async def _sleep(seconds: float) -> None:
@@ -256,6 +325,8 @@ class HeaterLink:
         # is set only while this link's pairing holds the proxy's security lock.
         self._responder_lock = asyncio.Lock()
         self._owns_responder = False
+        # This link's lease on its proxy (see _ProxyLinks), while it holds one.
+        self._lease: object | None = None
 
     @property
     def connected(self) -> bool:
@@ -568,6 +639,21 @@ class HeaterLink:
                 return client
             await self._disconnect("stale")
         await self._settle()
+        # The lease first: the route is looked up after any wait in line, so a
+        # proxy API that reconnected meanwhile is used through its new scanner.
+        await self._take_link_lease()
+        try:
+            return await self._route_and_connect(passkey, fresh=fresh)
+        except BaseException:
+            if self._client is None:  # no link came up: nothing else returns it
+                self._return_link_lease()
+            raise
+
+    async def _route_and_connect(
+        self, passkey: int | None, *, fresh: bool
+    ) -> BaseBleakClient:
+        """Connect and pair over the pinned route; the caller holds the lease."""
+        scanner = bluetooth.async_scanner_by_source(self._hass, self.source)
         route = self.route()
         if route is None:
             _LOGGER.debug(
@@ -589,9 +675,54 @@ class HeaterLink:
                     await responder.async_force_disconnect(
                         self._hass, self.source, self.address
                     )
+                # A dropped leaked link is a link-down: the heater settles too.
+                self._note_link_down()
             raise HeaterUnavailableError("The pinned proxy does not see the heater")
         scanner, device = route
         assert scanner.connector is not None  # checked by route()
+        return await self._arm_connect_pair(scanner, device, passkey, fresh=fresh)
+
+    async def _take_link_lease(self) -> None:
+        """Wait for a free link on the proxy (FIFO; see _ProxyLinks)."""
+        started = time.monotonic()
+        lease = object()
+        await _proxy_links(self._hass, self.source).acquire(lease, self.address)
+        self._lease = lease
+        waited = time.monotonic() - started
+        if waited > 1:
+            _LOGGER.debug(
+                "PROXY_LINK_WAIT %s via %s %.1fs", self.address, self.source, waited
+            )
+
+    def _return_link_lease(self) -> None:
+        lease, self._lease = self._lease, None
+        if lease is not None:
+            _proxy_links(self._hass, self.source).release(lease)
+
+    async def _drop_leaked_link(self, lease: object | None) -> None:
+        """Force-disconnect after a connect given up mid-setup, then return its lease.
+
+        The leaked link is in no slot allocation, so the lease stands for it
+        until the proxy dropped it.
+        """
+        try:
+            await responder.async_force_disconnect(
+                self._hass, self.source, self.address
+            )
+            self._note_link_down()
+        finally:
+            if lease is not None:
+                _proxy_links(self._hass, self.source).release(lease)
+
+    async def _arm_connect_pair(
+        self,
+        scanner: BaseHaScanner,
+        device: BLEDevice,
+        passkey: int | None,
+        *,
+        fresh: bool,
+    ) -> BaseBleakClient:
+        """Arm the responder, connect and pair under the proxy's security lock."""
         # The heater starts SMP the moment the link is up (Security Request), so
         # the responder must target it before connect, not after (hardware
         # 2026-11-24 16:13: armed 2 s after the link, passkey request missed).
@@ -686,11 +817,11 @@ class HeaterLink:
                     await self._disconnect("cancelled_after_connect")
                 else:
                     # The failed connect may have leaked a link, as below; in
-                    # the background, so the caller's cancellation can't skip it.
+                    # the background, so the caller's cancellation can't skip
+                    # it. The task takes the lease along.
+                    lease, self._lease = self._lease, None
                     self._hass.async_create_background_task(
-                        responder.async_force_disconnect(
-                            self._hass, self.source, self.address
-                        ),
+                        self._drop_leaked_link(lease),
                         f"dimplex_ble force disconnect {self.address}",
                     )
             raise
@@ -708,6 +839,7 @@ class HeaterLink:
             await responder.async_force_disconnect(
                 self._hass, self.source, self.address
             )
+            self._note_link_down()
             raise HeaterUnavailableError("Connect failed") from err
         _LOGGER.debug(
             "CONNECT_RESULT %s ok %.2fs", self.address, time.monotonic() - started
@@ -744,7 +876,7 @@ class HeaterLink:
         )
 
     async def _disconnect(self, reason: str) -> None:
-        """Release the client; the caller holds the operation lock."""
+        """Release the client and the link lease; the caller holds the operation lock."""
         client, self._client, self._scanner = self._client, None, None
         if client is None:
             return
@@ -752,7 +884,13 @@ class HeaterLink:
         # A client already down had its link-down recorded by the callback.
         was_up = client.is_connected
         try:
-            await client.disconnect()
+            # To its native end, so a cancellation never returns the lease of
+            # a link still up.
+            await _await_to_end(
+                self._hass.async_create_task(
+                    client.disconnect(), f"dimplex_ble disconnect {self.address}"
+                )
+            )
         except _GATT_ERRORS as err:
             _LOGGER.debug(
                 "DISCONNECT %s failed %s: %s", self.address, type(err).__name__, err
@@ -760,6 +898,10 @@ class HeaterLink:
         finally:
             if was_up:
                 self._note_link_down()
+            # Only now: the link is down, so a waiter never makes one too many.
+            # Also after a failed disconnect: a lost lease would block the
+            # proxy, while a link too many is at worst one refused connect.
+            self._return_link_lease()
 
     def _on_disconnected(self, client: BaseBleakClient) -> None:
         """Report a link-down we did not initiate; the next operation reconnects.

@@ -7,6 +7,7 @@ own behaviour is tested in test_config_flow.py.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import Any
 
@@ -94,6 +95,21 @@ async def when_service(
     """Call a Home Assistant service and wait until it and its effects are done."""
     await hass.services.async_call(domain, service, data, blocking=True)
     await hass.async_block_till_done()
+
+
+async def when_polls_start(hass: HomeAssistant, freezer: Any, **delta: float) -> None:
+    """Move the clock past the next poll and let the polls run as far as they can.
+
+    Unlike :func:`when_time_passes`, does not wait for polls held up by a fake.
+    """
+    freezer.tick(timedelta(**delta))
+    async_fire_time_changed(hass)
+    for _ in range(100):
+        await asyncio.sleep(0)
+
+
+async def when_the_polls_finish(hass: HomeAssistant) -> None:
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 async def when_time_passes(hass: HomeAssistant, freezer: Any, **delta: float) -> None:

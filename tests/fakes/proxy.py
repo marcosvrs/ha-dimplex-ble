@@ -136,6 +136,8 @@ class FakeClient:
 
     async def disconnect(self) -> None:
         self.events.append("disconnect")
+        if self.proxy.disconnect_gate is not None:
+            await self.proxy.disconnect_gate
         self.is_connected = False
         self._release_link()
         if self.proxy.disconnect_error is not None:
@@ -272,6 +274,8 @@ class FakeApiClient:
         elif service.name == CLEAR_ACTION:
             self.proxy.clear()
         elif service.name == FORCE_DISCONNECT_ACTION:
+            if self.proxy.force_disconnect_gate is not None:
+                await self.proxy.force_disconnect_gate
             self.proxy.force_disconnect(data["address"])
 
 
@@ -309,6 +313,9 @@ class FakeProxy:
         self.clients: list[FakeClient] = []
         self.heaters: dict[str, FakeHeater] = {}
         self.bonds: set[str] = set()
+        # Most links the controller held at once, and heaters it refuses.
+        self.peak_links = 0
+        self.refused: set[str] = set()
         self.uncached_link_limit = uncached_link_limit
         # Loop turns one encryption takes (0.45 s on hardware); above 0, a
         # second connect on the proxy can overlap it.
@@ -335,6 +342,8 @@ class FakeProxy:
         self.read_error: BaseException | None = None
         self.read_gate: asyncio.Future[None] | None = None
         self.disconnect_error: BaseException | None = None
+        self.disconnect_gate: asyncio.Future[None] | None = None
+        self.force_disconnect_gate: asyncio.Future[None] | None = None
         self.api_connected = True
         self.on_arm = None
         self.sees_heater = True
@@ -344,6 +353,8 @@ class FakeProxy:
         self.rssi = -60
         self.entry_id = f"esphome_{source}"
         self.scanner = FakeScanner(self, slots=connection_slots)
+        # What the controller can hold, whatever the proxy reports.
+        self.controller_links_limit = connection_slots
         self.api = FakeApiClient(self)
         names = [ARM_ACTION, CLEAR_ACTION] if responder else []
         if force_disconnect:
@@ -370,6 +381,11 @@ class FakeProxy:
     def reconnect_api(self) -> None:
         """Simulate an API reconnect: ESPHome registers a new scanner object."""
         old = self.scanner
+
+        def dead_api(device: BLEDevice, **kwargs: Any) -> FakeClient:
+            raise BleakError("the old API connection is closed")
+
+        old.connector = SimpleNamespace(client=dead_api)
         self.scanner = FakeScanner(self, slots=old.slots)
         self.scanner.free = old.free
         self.scanner.allocated = list(old.allocated)
@@ -434,12 +450,15 @@ class FakeProxy:
         heater = self.heaters.get(address)
         if self.heaters and (heater is None or not heater.advertising):
             raise connect_failure("the heater is not connectable")
+        if address in self.refused:
+            raise connect_failure(f"status {GATT_CONNECT_FAILED}")
         scanner = self.scanner
-        if scanner.free is not None and scanner.free <= 0:
+        # slots == 0: the proxy does not report its slots (habluetooth).
+        if scanner.slots > 0 and scanner.free is not None and scanner.free <= 0:
             raise connect_failure("no free connection slot")
         # The controller counts the links ESPHome no longer tracks too.
-        controller_links = len(scanner.allocated) + self.leaked_links
-        if controller_links >= scanner.slots:
+        controller_links = self.links
+        if controller_links >= self.controller_links_limit:
             raise connect_failure(f"status {GATT_CONNECT_FAILED}")
         if (
             not cached
@@ -450,7 +469,13 @@ class FakeProxy:
         if heater is not None:
             heater.open_link(self.source)
         scanner.take_slot(address)
+        self.peak_links = max(self.peak_links, self.links)
         return heater
+
+    @property
+    def links(self) -> int:
+        """Links the controller holds now, tracked or leaked."""
+        return len(self.scanner.allocated) + self.leaked_links
 
     def close_link(self, address: str, heater: FakeHeater | None = None) -> None:
         """A link ended (either side): free the slot, the heater advertises again."""
