@@ -33,6 +33,7 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.stall.xǁStallMonitorǁ__init____mutmut_18",
         "custom_components.dimplex_ble.stall.xǁStallMonitorǁ_clear_repair__mutmut_1",
         # An initial value every path overwrites before reading it.
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_23",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_12",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_13",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_17",
@@ -70,6 +71,9 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_94",
         "custom_components.dimplex_ble.config_flow.xǁ_Candidateǁsort_key__mutmut_5",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_away_target__mutmut_8",
+        # With PROXY_LINKS = 2 and a floor of one link, counting each other
+        # device twice gives the same limit: max(1, 2 - k) == max(1, 2 - 2k).
+        "custom_components.dimplex_ble.link.xǁ_ProxyLinksǁ_limit__mutmut_18",
         # Codec names ignore case: "ASCII" decodes as "ascii".
         "custom_components.dimplex_ble.ota.x_enter_frame__mutmut_8",
         "custom_components.dimplex_ble.protocol.x_parse_snapshot__mutmut_13",

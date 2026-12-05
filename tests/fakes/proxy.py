@@ -353,6 +353,8 @@ class FakeProxy:
         self.rssi = -60
         self.entry_id = f"esphome_{source}"
         self.scanner = FakeScanner(self, slots=connection_slots)
+        # What the controller can hold, whatever the proxy reports.
+        self.controller_links_limit = connection_slots
         self.api = FakeApiClient(self)
         names = [ARM_ACTION, CLEAR_ACTION] if responder else []
         if force_disconnect:
@@ -451,11 +453,12 @@ class FakeProxy:
         if address in self.refused:
             raise connect_failure(f"status {GATT_CONNECT_FAILED}")
         scanner = self.scanner
-        if scanner.free is not None and scanner.free <= 0:
+        # slots == 0: the proxy does not report its slots (habluetooth).
+        if scanner.slots > 0 and scanner.free is not None and scanner.free <= 0:
             raise connect_failure("no free connection slot")
         # The controller counts the links ESPHome no longer tracks too.
         controller_links = self.links
-        if controller_links >= scanner.slots:
+        if controller_links >= self.controller_links_limit:
             raise connect_failure(f"status {GATT_CONNECT_FAILED}")
         if (
             not cached

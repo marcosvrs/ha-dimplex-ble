@@ -112,8 +112,12 @@ async def test_a_waiter_cancelled_just_before_a_release_is_skipped(
     assert after.done()
 
 
-async def test_a_wait_longer_than_a_second_is_logged(
-    hass, fake_bt, monkeypatch, caplog
+@pytest.mark.parametrize(
+    ("waited", "logged"),
+    [(1.0, []), (1.5, ["PROXY_LINK_WAIT {address} via {proxy} 1.5s"])],
+)
+async def test_only_a_wait_longer_than_a_second_is_logged(
+    hass, fake_bt, monkeypatch, caplog, waited, logged
 ) -> None:
     caplog.set_level(logging.DEBUG, logger="custom_components.dimplex_ble")
     clock = SimpleNamespace(now=1000.0)
@@ -131,12 +135,12 @@ async def test_a_wait_longer_than_a_second_is_logged(
         )
         await spin()
 
-    clock.now += 4.0
+    clock.now += waited
     proxy.read_gate.set_result(None)
     await asyncio.gather(*polls)
 
     waits = [m for m in caplog.messages if m.startswith("PROXY_LINK_WAIT")]
-    assert waits == [f"PROXY_LINK_WAIT {ADDRESSES[1]} via {proxy.source} 4.0s"]
+    assert waits == [m.format(address=ADDRESSES[1], proxy=proxy.source) for m in logged]
 
 
 def poll(hass, proxy: FakeProxy, address: str):
@@ -242,3 +246,70 @@ async def test_a_heater_waiting_while_the_proxy_api_reconnects_uses_the_new_conn
     await asyncio.gather(first, waiting)
 
     assert connected_order(proxy) == ADDRESSES[:2]
+
+
+async def test_a_proxy_reporting_zero_slots_counts_as_not_reporting(
+    hass, fake_bt
+) -> None:
+    """habluetooth reports 0 slots for a proxy that does not report them."""
+    proxy = fake_bt.add(FakeProxy(uncached_link_limit=None))
+    for address in ADDRESSES:
+        proxy.add_heater(FakeHeater(address, bonded_with=[proxy.source]))
+    proxy.scanner.slots = proxy.scanner.free = 0
+    proxy.read_gate = hass.loop.create_future()
+    polls = [poll(hass, proxy, address) for address in ADDRESSES]
+    await spin()
+
+    opened = len(proxy.clients)
+    proxy.read_gate.set_result(None)
+    await asyncio.gather(*polls)
+
+    assert opened == 2
+
+
+async def test_a_cancelled_waiter_does_not_hold_up_a_later_heater(
+    hass, fake_bt
+) -> None:
+    proxy = one_link_proxy(fake_bt)
+    proxy.read_gate = hass.loop.create_future()
+    first = poll(hass, proxy, ADDRESSES[0])
+    await spin()
+    given_up = poll(hass, proxy, ADDRESSES[1])
+    await spin()
+    given_up.cancel()
+    await spin()
+
+    proxy.release_slot("a BLE lock")  # room for a second link
+    later = poll(hass, proxy, ADDRESSES[2])
+    await spin()
+    opened_while_first_reads = connected_order(proxy)
+    proxy.read_gate.set_result(None)
+    await asyncio.gather(first, later)
+
+    assert opened_while_first_reads == [ADDRESSES[0], ADDRESSES[2]]
+
+
+async def test_a_granted_waiters_link_is_not_counted_as_another_device(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add(FakeProxy())
+    links = _proxy_links(hass, proxy.source)
+    first, second, third, fourth = (object() for _ in range(4))
+    await links.acquire(first, ADDRESSES[0])
+    proxy.occupy_slot(ADDRESSES[0])
+    await links.acquire(second, ADDRESSES[1])
+    proxy.occupy_slot(ADDRESSES[1])
+    granted = hass.async_create_task(links.acquire(third, ADDRESSES[2]))
+    await spin()
+    proxy.release_slot(ADDRESSES[0])
+    links.release(first)
+    await granted
+    proxy.occupy_slot(ADDRESSES[2])  # the granted heater connects
+    last = hass.async_create_task(links.acquire(fourth, "AA:BB:CC:DD:EE:04"))
+    await spin()
+
+    proxy.release_slot(ADDRESSES[1])
+    links.release(second)
+    await spin()
+
+    assert last.done()

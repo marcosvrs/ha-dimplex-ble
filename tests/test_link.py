@@ -707,6 +707,7 @@ async def test_link_state_lives_under_the_integration_data(hass, fake_bt) -> Non
     data = hass.data[DOMAIN]
     assert list(data["security_locks"]) == [PROXY]
     assert list(data["link_down"]) == [ADDRESS]
+    assert list(data["proxy_links"]) == [PROXY]
 
 
 def test_each_proxy_has_its_own_security_lock(hass) -> None:
