@@ -313,8 +313,14 @@ class FakeHeater:
             raise gatt_failure(ATT_WRITE_NOT_PERMITTED)
         payload = bytes(data)
         if address in self._records:
+            # protocol.md "Selector characteristics": [selector, 0, 0].
+            if len(payload) != 3:
+                raise gatt_failure(ATT_INVALID_ATTRIBUTE_LENGTH)
             self._selected[address] = payload[0]
         elif address == SCHEDULE:
+            # protocol.md "Timer programmes": select [0, p, d]; save 31 bytes.
+            if len(payload) != (31 if payload[:1] == b"\x01" else 3):
+                raise gatt_failure(ATT_INVALID_ATTRIBUTE_LENGTH)
             self._write_schedule(payload)
         elif address not in self.registers or address in _READ_ONLY:
             raise gatt_failure(ATT_INVALID_HANDLE)
@@ -344,6 +350,5 @@ class FakeHeater:
         selector, programme, day = payload[:3]
         if selector == 1:
             record = b"\x00" + payload[1:]
-            assert len(record) == 31  # protocol.md "Timer programmes"
             self._schedules[(programme, day)] = record
         self._schedule_selected = (programme, day)

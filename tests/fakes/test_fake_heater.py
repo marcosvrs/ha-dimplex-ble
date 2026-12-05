@@ -163,6 +163,25 @@ def test_a_write_of_the_wrong_length_is_refused() -> None:
     assert att_error_code(refused.value) == 0x0D
 
 
+@pytest.mark.parametrize(
+    ("address", "payload"),
+    [
+        (ROOM_TEMPERATURE, "01"),
+        (SCHEDULE, "0003"),
+        (SCHEDULE, "01030100"),
+    ],
+)
+def test_a_selector_or_schedule_write_of_the_wrong_length_is_refused(
+    address, payload
+) -> None:
+    heater = FakeHeater()
+
+    with pytest.raises(BleakError) as refused:
+        heater.write(address, bytes.fromhex(payload))
+
+    assert att_error_code(refused.value) == 0x0D
+
+
 def test_a_temperature_outside_the_documented_layout_does_not_decode() -> None:
     heater = FakeHeater()
     heater.write(BOOST_TEMPERATURE, bytes.fromhex("1901"))
