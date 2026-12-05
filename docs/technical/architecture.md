@@ -96,7 +96,16 @@ Slow settings stay due until every one of them was read. A failed settings read 
 
 ### One operation
 
-`HeaterLink._operation` in [`link.py`](../../custom_components/dimplex_ble/link.py) runs every GATT sequence. It takes the link's lock, connects and pairs, runs the clock check when due, yields the client and disconnects on every outcome. A GATT error drops the link, starts the stall window and raises `HeaterUnavailableError`. Commands such as a setpoint write run as their own operation and do not wait for the next poll.
+`HeaterLink._operation` in [`link.py`](../../custom_components/dimplex_ble/link.py) runs every GATT sequence. It takes the link's lock, connects and pairs, asks once per link for fast connection parameters, runs the clock check when due, yields the client and disconnects on every outcome. A GATT error drops the link, starts the stall window and raises `HeaterUnavailableError`. Commands such as a setpoint write run as their own operation and do not wait for the next poll.
+
+### A fast poll
+
+Two measures cut the GATT part of a poll from 5.2 s to 2.0 s on hardware ([benchmark](research/proxy-capacity-benchmark.md), section 2):
+
+- **Connection parameters:** the first operation on a new link calls `set_connection_params` with a 7.5-15 ms interval, no slave latency and a 4 s supervision timeout (`CONNECTION_PARAMS`). The heater asks for slave latency 4, which lets it skip 4 connection events before it answers. The call runs after the security lock is released, waits at most 5 s, and a refusal or a client without the call only costs speed. The firmware update runs on its own link and does not ask.
+- **Reads sent together:** `_read_snapshot` sends the 15 plain reads and the 3 selector reads at once, and the proxy queues them on the link. A selector read is a write then a read of one characteristic, so the two room temperature records (selectors 1 and 2) stay one after the other. When one operation fails, the others are cancelled and awaited before the link is dropped. Due settings and timer programmes are still read one at a time: they are rare, and the programmes share one selector.
+
+The identity fields (model, product code, firmware versions) are still read on every poll. With the reads sent together they cost almost nothing, and a firmware update changes the versions.
 
 ### Settle time
 
@@ -158,8 +167,9 @@ sequenceDiagram
     P->>H: re-encrypt with the bond
     L->>P: dimplex_pin_clear
     L->>L: release the security lock
+    L->>P: set_connection_params(7.5-15 ms, latency 0, 4 s)
     L->>H: read the clock, write it when more than 60 s off
-    L->>H: read the snapshot, due settings and due programmes
+    L->>H: read the snapshot (all reads together), then due settings and due programmes
     L->>P: disconnect
     L->>L: return the link lease
     L-->>C: snapshot, settings, schedules

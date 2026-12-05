@@ -59,7 +59,7 @@ async def setup(hass):
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry.runtime_data
 
 
@@ -72,7 +72,7 @@ def energy(hass) -> State:
 
 async def tick(hass) -> None:
     async_fire_time_changed(hass, dt_util.utcnow() + sensor.ENERGY_STEP * 2)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 async def test_500_w_for_an_hour_is_half_a_kwh(hass, fake_bt, clock) -> None:
@@ -105,7 +105,7 @@ async def test_an_unreachable_heater_is_not_counted(hass, fake_bt, clock) -> Non
     clock.now += 1800
     proxy.sees_heater = False
     await coordinator.async_refresh()  # a missed poll: counts up to now, then stops
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert float(energy(hass).state) == pytest.approx(0.25)  # still shown
 
     clock.now += 600  # the missed poll's kept snapshot isn't counted
@@ -119,7 +119,7 @@ async def test_an_unreachable_heater_is_not_counted(hass, fake_bt, clock) -> Non
     proxy.sees_heater = False
     await coordinator.async_refresh()  # a miss keeps the state
     await coordinator.async_refresh()  # the second in a row: unavailable
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     clock.now += 7200  # two hours unreachable
     await tick(hass)
@@ -127,7 +127,7 @@ async def test_an_unreachable_heater_is_not_counted(hass, fake_bt, clock) -> Non
 
     proxy.sees_heater = True  # back: the two hours are not counted
     await coordinator.async_refresh()
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert float(energy(hass).state) == pytest.approx(0.5)
 
 

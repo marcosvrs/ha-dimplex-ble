@@ -16,6 +16,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import async_fire_time_changed
 from test_connection_mode import advance, kinds, make_entry, setup
 
 from custom_components.dimplex_ble.const import (
@@ -121,7 +122,7 @@ def with_schedules(proxy: FakeProxy) -> FakeProxy:
     return proxy
 
 
-async def test_the_first_poll_reads_all_programmes(hass, fake_bt) -> None:
+async def test_the_first_poll_reads_all_programmes(hass, fake_bt, freezer) -> None:
     proxy = with_schedules(fake_bt.add())
     entry = make_entry(hass)
 
@@ -143,8 +144,14 @@ async def test_the_first_poll_reads_all_programmes(hass, fake_bt) -> None:
     assert "08:00" not in text and "21C" not in text
 
     proxy.events.clear()
-    await advance(hass, SCHEDULE_UPDATE_INTERVAL.total_seconds() + 1)
-    await advance(hass, SCHEDULE_UPDATE_INTERVAL.total_seconds() + 62)  # next poll
+    # The clock moves, so the timers rescheduled meanwhile fire only when due.
+    for delta in (
+        SCHEDULE_UPDATE_INTERVAL + timedelta(seconds=1),
+        timedelta(seconds=61),
+    ):
+        freezer.tick(delta)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
     assert len(schedule_writes(proxy)) == 21
     # Inside the polls' own connections: each one is closed again.
     assert kinds(proxy.events).count("connect") == kinds(proxy.events).count(
@@ -510,7 +517,7 @@ async def test_an_unreachable_heater_gets_the_change_later(hass, fake_bt) -> Non
     # The heater answers again: the next poll writes the waiting day.
     proxy.on_write = None
     await coordinator.async_refresh()
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert keeper.pending == {}
     assert pending_issue(hass, entry) is None
@@ -545,7 +552,7 @@ async def test_a_pending_change_survives_a_restart(hass, fake_bt, hass_storage) 
     }
 
     await setup(hass, entry)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert proxy.schedule[(3, 4)][3:9] == bytes.fromhex("070009001500")
     assert entry.runtime_data.schedule_keeper.pending == {}
@@ -560,7 +567,7 @@ async def test_a_refused_day_is_not_retried(hass, fake_bt) -> None:
     proxy.saves_schedules = False  # the heater keeps its own record
 
     await coordinator.async_refresh()
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert coordinator.schedule_keeper.pending == {}
 

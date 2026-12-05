@@ -388,7 +388,11 @@ async def test_a_refused_sign_in_starts_reauthentication(
         raise cloud.AuthError("invalid_grant")
 
     monkeypatch.setattr(cloud, "async_refresh", refused)
-    await setup(hass, make_entry(hass))
+    entry = make_entry(hass)
+    # The refused sign-in reloads every heater, possibly while this one is
+    # still setting up, so the first setup's result is not asserted.
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert not account(hass).signed_in
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)

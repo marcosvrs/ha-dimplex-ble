@@ -201,6 +201,16 @@ class FakeHeater:
         }
 
     @property
+    def lcd_temperature(self) -> float:
+        """The temperature the display shows: selector 2 of the same characteristic."""
+        _, whole, tenths = self._records[ROOM_TEMPERATURE][2]
+        return whole + tenths / 10
+
+    @lcd_temperature.setter
+    def lcd_temperature(self, celsius: float) -> None:
+        self._records[ROOM_TEMPERATURE][2] = _temperature_record(2, celsius)
+
+    @property
     def preset(self) -> str:
         """Away and Boost win over the stored heating mode, as on the display."""
         if self.away:
