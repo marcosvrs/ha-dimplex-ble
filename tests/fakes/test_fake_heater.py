@@ -459,13 +459,13 @@ async def test_a_leaked_link_holds_controller_capacity_until_force_disconnected(
     assert reported_free == 2
 
 
-async def test_force_disconnect_frees_a_leaked_link_but_not_a_tracked_one() -> None:
+async def test_force_disconnect_frees_a_leaked_link_and_ends_a_tracked_one() -> None:
     proxy = FakeProxy(force_disconnect=True)
     other = "AA:BB:CC:DD:EE:30"
     proxy.add_heater(FakeHeater())
     proxy.add_heater(FakeHeater(other))
     proxy.leak_link(ADDRESS)
-    await connect(proxy, other)
+    tracked = await connect(proxy, other)
     service = next(
         s
         for s in proxy.runtime.services.values()
@@ -474,9 +474,11 @@ async def test_force_disconnect_frees_a_leaked_link_but_not_a_tracked_one() -> N
 
     await proxy.api.execute_service(service, {"address": other})
     await proxy.api.execute_service(service, {"address": ADDRESS})
+    await asyncio.sleep(0)  # the heaters advertise again
 
-    assert not proxy.hears(other)
+    assert proxy.hears(other)
     assert proxy.hears(ADDRESS)
+    assert not tracked.is_connected
 
 
 async def test_a_heater_serves_one_proxy_at_a_time() -> None:

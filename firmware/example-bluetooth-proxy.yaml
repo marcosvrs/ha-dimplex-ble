@@ -24,3 +24,11 @@ api:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  # The stock fallback access point has no password: anyone nearby could join
+  # the proxy's network when your Wi-Fi is down.
+  ap: !remove
+
+# Home Assistant shows this as a button entity; one press erases the proxy's
+# Wi-Fi settings, and every heater on it goes offline until it is set up again.
+button:
+  - id: !remove factory_reset_btn
