@@ -440,6 +440,25 @@ async def test_a_leaked_link_encrypts_like_any_link_and_an_overlapping_one_fails
     assert heater.advertising
 
 
+async def test_a_leaked_link_holds_controller_capacity_until_force_disconnected() -> (
+    None
+):
+    proxy = FakeProxy(force_disconnect=True)
+    leaked, tracked, third = (
+        proxy.add_heater(FakeHeater(f"AA:BB:CC:DD:EE:{n:02X}")) for n in (1, 2, 3)
+    )
+    proxy.leak_link(leaked.address)
+    await connect(proxy, tracked.address)
+    reported_free = proxy.scanner.get_allocations().free
+
+    with pytest.raises(BleakError, match="133"):
+        await connect(proxy, third.address, cached=False)
+    proxy.force_disconnect(leaked.address)
+    await connect(proxy, third.address, cached=False)
+
+    assert reported_free == 2
+
+
 async def test_force_disconnect_frees_a_leaked_link_but_not_a_tracked_one() -> None:
     proxy = FakeProxy(force_disconnect=True)
     other = "AA:BB:CC:DD:EE:30"

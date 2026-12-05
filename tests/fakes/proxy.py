@@ -437,10 +437,14 @@ class FakeProxy:
         scanner = self.scanner
         if scanner.free is not None and scanner.free <= 0:
             raise connect_failure("no free connection slot")
+        # The controller counts the links ESPHome no longer tracks too.
+        controller_links = len(scanner.allocated) + self.leaked_links
+        if controller_links >= scanner.slots:
+            raise connect_failure(f"status {GATT_CONNECT_FAILED}")
         if (
             not cached
             and self.uncached_link_limit is not None
-            and len(scanner.allocated) >= self.uncached_link_limit
+            and controller_links >= self.uncached_link_limit
         ):
             raise connect_failure(f"status {GATT_CONNECT_FAILED}")
         if heater is not None:
@@ -460,6 +464,16 @@ class FakeProxy:
             self.bluetooth.hass.loop.call_soon(
                 self.bluetooth.advertise, self.source, address
             )
+
+    @property
+    def leaked_links(self) -> int:
+        """Links the controller holds that ESPHome does not track or report."""
+        tracked = set(self.scanner.allocated)
+        return sum(
+            1
+            for heater in self.heaters.values()
+            if heater.linked_source == self.source and heater.address not in tracked
+        )
 
     def leak_link(self, address: str) -> None:
         """A cancelled connect leaves a link the proxy does not track."""
