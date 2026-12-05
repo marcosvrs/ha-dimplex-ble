@@ -215,7 +215,14 @@ class FakeClient:
         if self.proxy.read_error is not None:
             raise self.proxy.read_error
         if self.proxy.read_gate is not None:
-            await self.proxy.read_gate
+            try:
+                await self.proxy.read_gate
+            except asyncio.CancelledError:
+                # A cancelled read may take a while to unwind (its API request).
+                if self.proxy.read_unwind_gate is not None:
+                    await self.proxy.read_unwind_gate
+                self.events.append(("read_unwound", char.uuid))
+                raise
         await self._in_flight()
         self._begin_operation()
         address = self._address(char)
@@ -370,6 +377,7 @@ class FakeProxy:
         self.read_error: BaseException | None = None
         # Loop turns each GATT read or write takes; above 0, operations sent
         # together overlap, and peak_in_flight counts how many did at most.
+        self.read_unwind_gate: asyncio.Future[None] | None = None
         self.gatt_turns = 0
         self.in_flight = 0
         self.peak_in_flight = 0

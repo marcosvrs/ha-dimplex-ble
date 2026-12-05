@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from bleak.exc import BleakError
 from fakes.heater import PIN, FakeHeater
@@ -76,6 +78,38 @@ async def test_a_failed_operation_ends_the_ones_sent_with_it(
 
     assert not link.connected
     assert proxy.in_flight == 0
+
+
+async def test_a_cancelled_poll_lets_the_ended_operations_unwind_before_the_disconnect(
+    hass, fake_bt, monkeypatch
+) -> None:
+    proxy, heater = heater_on_proxy(fake_bt)
+    link = make_link(hass, proxy)
+
+    async def no_clock_check(self, client) -> None:
+        return None
+
+    monkeypatch.setattr(HeaterLink, "_check_clock", no_clock_check)
+    proxy.read_gate = hass.loop.create_future()  # the plain reads never answer
+    proxy.read_unwind_gate = hass.loop.create_future()  # and unwind slowly
+    heater.reject_next_write()  # the first selector write fails
+    poll = hass.async_create_task(link.async_snapshot())
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+    poll.cancel()  # Home Assistant gives up on the poll during the cleanup
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert "disconnect" not in proxy.events
+
+    proxy.read_unwind_gate.set_result(None)
+    with pytest.raises(asyncio.CancelledError):
+        await poll
+    events = [e if isinstance(e, str) else e[0] for e in proxy.events]
+    assert events.index("disconnect") > max(
+        i for i, e in enumerate(events) if e == "read_unwound"
+    )
+    assert not link.connected
 
 
 async def test_a_new_link_asks_once_for_a_fast_link_without_slave_latency(

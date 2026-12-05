@@ -296,7 +296,16 @@ async def _together(tasks: list[asyncio.Task[Any]]) -> None:
     except BaseException:
         for task in tasks:
             task.cancel()
-        await asyncio.wait(tasks)
+        # The others end before the caller disconnects and returns the lease,
+        # also when the caller is cancelled meanwhile (as in _await_to_end).
+        cancelled = False
+        while not all(task.done() for task in tasks):
+            try:
+                await asyncio.wait(tasks)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError from None
         raise
 
 
