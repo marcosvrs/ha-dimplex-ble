@@ -1,42 +1,31 @@
-"""The fakes honour the heater's contract: what is written reads back, decoded by protocol.py."""
+"""The fakes honour the heater's contract: the documented wire bytes, links and bonds."""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 import pytest
 from bleak.exc import BleakError
 
 from custom_components.dimplex_ble.errors import att_error_code, pair_error_code
-from custom_components.dimplex_ble.protocol import (
+from custom_components.dimplex_ble.responder import TARGET_ONLY
+from fakes.heater import (
+    ADDRESS,
     ADVANCE_HEATING,
     AWAY_MODE,
     BOOST_REMAINING,
     BOOST_TEMPERATURE,
     CLOCK,
     HEATER_TYPE,
-    PRESET_AWAY,
-    PRESET_BOOST,
-    PRESET_HOME_ALL_DAY,
+    HEATING_MODE,
+    PIN,
     ROOM_TEMPERATURE,
     SCHEDULE,
     SETPOINT,
     SOUND,
-    TIMER_SUBMODE_HOME,
-    SchedulePeriod,
-    encode_away_mode,
-    encode_boost_minutes,
-    encode_boost_temperature,
-    encode_clock,
-    encode_preset_mode,
-    encode_schedule_day,
-    encode_schedule_request,
-    encode_setpoint,
-    encode_sound,
-    parse_away_mode,
+    FakeHeater,
 )
-from fakes.heater import ADDRESS, PIN, FakeHeater
 from fakes.proxy import FakeProxy
 
 PROXY_A = "14:C1:9F:21:0E:6A"
@@ -59,61 +48,75 @@ def test_a_heater_starts_with_the_state_it_was_given() -> None:
 def test_a_written_setpoint_reads_back() -> None:
     heater = FakeHeater()
 
-    heater.write(SETPOINT, encode_setpoint(23))
+    heater.write(SETPOINT, bytes.fromhex("1700"))  # protocol.md 0/0x1023: 23 degC
 
     assert heater.target_temperature == 23
-    assert heater.read(SETPOINT) == encode_setpoint(23)
+    assert heater.read(SETPOINT) == bytes.fromhex("1700")
 
 
 def test_a_written_preset_is_the_heaters_preset() -> None:
     heater = FakeHeater()
 
-    heater.write((0, 0x1001), encode_preset_mode(PRESET_HOME_ALL_DAY))
+    # protocol.md "Heating mode and presets": home_all_day is 01 02 00 00 00 00.
+    heater.write(HEATING_MODE, bytes.fromhex("010200000000"))
 
-    assert heater.preset == PRESET_HOME_ALL_DAY
-    assert heater.read((0, 0x1001))[1] == TIMER_SUBMODE_HOME
+    assert heater.preset == "home_all_day"
+    assert heater.read(HEATING_MODE) == bytes.fromhex("010200000000")
 
 
 def test_boost_shows_while_it_runs_and_ends_with_zero_minutes() -> None:
     heater = FakeHeater()
 
-    heater.write(BOOST_REMAINING, encode_boost_minutes(30))
-    heater.write(BOOST_TEMPERATURE, encode_boost_temperature(24))
+    heater.write(BOOST_REMAINING, bytes.fromhex("1e00"))  # 30 minutes, little-endian
+    heater.write(BOOST_TEMPERATURE, bytes.fromhex("1800"))  # 24 degC
     running = (heater.preset, heater.boost_minutes, heater.boost_temperature)
-    heater.write(BOOST_REMAINING, encode_boost_minutes(0))
+    heater.write(BOOST_REMAINING, bytes.fromhex("0000"))
 
-    assert running == (PRESET_BOOST, 30, 24)
+    assert running == ("boost", 30, 24)
     assert heater.preset == "manual"
+
+
+def test_boost_counts_down_once_a_minute_and_ends_at_zero(freezer) -> None:
+    heater = FakeHeater()
+    heater.write(BOOST_REMAINING, bytes.fromhex("0300"))  # 3 minutes
+
+    freezer.tick(timedelta(seconds=59))
+    before_the_first_minute = heater.boost_minutes
+    freezer.tick(timedelta(seconds=1))
+    after_one_minute = (heater.boost_minutes, heater.read(BOOST_REMAINING))
+    freezer.tick(timedelta(hours=1))
+
+    assert before_the_first_minute == 3
+    assert after_one_minute == (2, bytes.fromhex("0200"))
+    assert (heater.preset, heater.boost_minutes) == ("manual", 0)
 
 
 def test_boost_longer_than_240_minutes_is_ignored() -> None:
     heater = FakeHeater()
 
-    heater.write(BOOST_REMAINING, (241).to_bytes(2, "little"))
+    heater.write(BOOST_REMAINING, bytes.fromhex("f100"))  # 241 minutes
 
     assert heater.boost_minutes == 0
 
 
 def test_away_wins_over_the_stored_mode() -> None:
     heater = FakeHeater()
+    # protocol.md "Away": active, 2026, December, 24th, minute 30, hour 9, 12 degC.
+    record = bytes.fromhex("011a0c181e090c")
 
-    heater.write(AWAY_MODE, encode_away_mode(True, datetime(2026, 12, 24, 9, 30), 12))
+    heater.write(AWAY_MODE, record)
 
-    assert heater.preset == PRESET_AWAY
-    assert parse_away_mode(heater.read(AWAY_MODE)) == (
-        True,
-        datetime(2026, 12, 24, 9, 30),
-        12,
-    )
+    assert heater.preset == "away"
+    assert heater.read(AWAY_MODE) == record
 
 
 def test_the_sound_advance_and_clock_settings_read_back() -> None:
     heater = FakeHeater(sound=True)
-    now = datetime(2026, 12, 4, 8, 15).astimezone()
 
-    heater.write(SOUND, encode_sound(False))
-    heater.write(ADVANCE_HEATING, b"\x01")
-    heater.write(CLOCK, encode_clock(now))
+    heater.write(SOUND, bytes.fromhex("000000"))  # protocol.md 2/0x0005: off
+    heater.write(ADVANCE_HEATING, bytes.fromhex("01"))
+    # protocol.md "Clock": 2026-12-04 08:15, DST flag 0.
+    heater.write(CLOCK, bytes.fromhex("141a0c04080f00"))
 
     assert heater.sound is False
     assert heater.advance is True
@@ -123,21 +126,23 @@ def test_the_sound_advance_and_clock_settings_read_back() -> None:
 def test_the_room_temperature_is_read_through_its_selector() -> None:
     heater = FakeHeater(room_temperature=19.5)
 
-    heater.write(ROOM_TEMPERATURE, bytes((1, 0, 0)))
+    heater.write(ROOM_TEMPERATURE, bytes.fromhex("010000"))
 
-    assert heater.read(ROOM_TEMPERATURE) == bytes((1, 19, 5))
+    assert heater.read(ROOM_TEMPERATURE) == bytes.fromhex("011305")
 
 
 def test_a_saved_schedule_day_reads_back_after_selecting_it() -> None:
     heater = FakeHeater()
-    periods = (SchedulePeriod(time(6, 30), time(8, 0), 21),)
+    # protocol.md "Timer programmes": save (01), programme 3, day 2 (Wednesday),
+    # 06:30-08:00 at 21 degC, then three unused slots repeating the last end time.
+    saved = bytes.fromhex("010302061e08001500" + "080008001500" * 3 + "00000000")
 
-    heater.write(SCHEDULE, encode_schedule_day(3, 2, periods))
-    heater.write(SCHEDULE, encode_schedule_request(3, 3))
+    heater.write(SCHEDULE, saved)
+    heater.write(SCHEDULE, bytes.fromhex("000303"))  # select programme 3, day 3
 
-    assert heater.schedule(3, 2) == periods
+    assert heater.schedule(3, 2) == ((time(6, 30), time(8, 0), 21),)
     assert heater.schedule(3, 3) == ()
-    assert heater.read(SCHEDULE)[1:3] == bytes((3, 3))
+    assert heater.read(SCHEDULE)[1:3] == bytes.fromhex("0303")
 
 
 def test_a_read_only_characteristic_refuses_a_write() -> None:
@@ -154,8 +159,8 @@ def test_the_next_write_can_be_rejected_once() -> None:
     heater.reject_next_write()
 
     with pytest.raises(BleakError):
-        heater.write(SETPOINT, encode_setpoint(23))
-    heater.write(SETPOINT, encode_setpoint(23))
+        heater.write(SETPOINT, bytes.fromhex("1700"))
+    heater.write(SETPOINT, bytes.fromhex("1700"))
 
     assert heater.target_temperature == 23
 
@@ -190,19 +195,20 @@ async def arm(proxy: FakeProxy, passkey: int, address: str = ADDRESS) -> None:
     await proxy.api.execute_service(service, {"address": address, "passkey": passkey})
 
 
-async def test_pairing_succeeds_only_with_the_heaters_pin_armed() -> None:
+async def test_a_wrong_pin_fails_and_the_right_one_pairs_on_a_new_link() -> None:
     proxy = FakeProxy()
     heater = proxy.add_heater(FakeHeater())
-    client = await connect(proxy)
     await arm(proxy, 1)
-
+    client = await connect(proxy)
     with pytest.raises(BleakError) as wrong:
         await client.pair()
+    await client.disconnect()
+
     await arm(proxy, int(PIN))
-    await client.pair()
+    await (await connect(proxy)).pair()
 
     assert pair_error_code(wrong.value) == 81
-    assert proxy.source in heater.bonded
+    assert proxy.bonded_on_both_sides(heater)
 
 
 async def test_an_unbonded_link_cannot_read() -> None:
@@ -219,9 +225,10 @@ async def test_an_unbonded_link_cannot_read() -> None:
     assert att_error_code(refused.value) == 0x05
 
 
-async def test_a_pairing_waits_for_the_pin_to_be_armed() -> None:
+async def test_a_targeted_pairing_waits_for_the_pin() -> None:
     proxy = FakeProxy()
     heater = proxy.add_heater(FakeHeater())
+    await arm(proxy, TARGET_ONLY)
     client = await connect(proxy)
 
     pairing = asyncio.ensure_future(client.pair())
@@ -231,7 +238,79 @@ async def test_a_pairing_waits_for_the_pin_to_be_armed() -> None:
     await pairing
 
     assert waiting
-    assert proxy.source in heater.bonded
+    assert proxy.bonded_on_both_sides(heater)
+
+
+async def test_a_pairing_no_responder_targets_times_out() -> None:
+    """The heater asks for the passkey as the link opens: arming later is too late."""
+    proxy = FakeProxy()
+    heater = proxy.add_heater(FakeHeater())
+    client = await connect(proxy)
+    await asyncio.sleep(0)
+    await arm(proxy, int(PIN))
+
+    with pytest.raises(BleakError) as unanswered:
+        await client.pair()
+
+    assert pair_error_code(unanswered.value) == 99
+    assert not proxy.bonded_on_both_sides(heater)
+
+
+async def test_a_bonded_link_encrypts_without_a_pin() -> None:
+    proxy = FakeProxy()
+    heater = proxy.add_heater(FakeHeater(bonded_with=[proxy.source]))
+
+    await (await connect(proxy)).pair()
+
+    assert proxy.bonded_on_both_sides(heater)
+
+
+async def test_a_second_encryption_during_one_fails_and_loses_its_bond() -> None:
+    proxy = FakeProxy(uncached_link_limit=None)
+    first = proxy.add_heater(FakeHeater(bonded_with=[proxy.source]))
+    second = proxy.add_heater(
+        FakeHeater(address="AA:BB:CC:DD:EE:21", bonded_with=[proxy.source])
+    )
+    proxy.encryption_turns = 3
+    first_client = await connect(proxy, first.address)
+    await asyncio.sleep(0)
+    second_client = await connect(proxy, second.address)
+
+    with pytest.raises(BleakError) as overlapped:
+        await second_client.pair()
+    await first_client.pair()
+
+    assert pair_error_code(overlapped.value) == 99
+    assert proxy.bonded_on_both_sides(first)
+    assert second.address not in proxy.bonds
+
+
+async def test_a_heater_without_the_key_makes_the_proxy_drop_its_bond() -> None:
+    proxy = FakeProxy()
+    heater = proxy.add_heater(FakeHeater())
+    proxy.bonds.add(heater.address)
+    client = await connect(proxy)
+
+    with pytest.raises(BleakError) as missing:
+        await client.pair()
+
+    assert pair_error_code(missing.value) == 0x06
+    assert heater.address not in proxy.bonds
+
+
+async def test_a_link_lost_while_pairing_fails_the_pairing() -> None:
+    proxy = FakeProxy()
+    proxy.add_heater(FakeHeater())
+    await arm(proxy, TARGET_ONLY)
+    client = await connect(proxy)
+    pairing = asyncio.ensure_future(client.pair())
+    await asyncio.sleep(0)
+
+    client.link_lost()
+
+    with pytest.raises(BleakError) as lost:
+        await pairing
+    assert pair_error_code(lost.value) == 102
 
 
 async def test_a_proxy_refuses_a_connect_when_every_slot_is_taken() -> None:

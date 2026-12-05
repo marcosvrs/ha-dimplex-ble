@@ -3,60 +3,58 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, time
 from types import SimpleNamespace
 
 from bleak.exc import BleakError
-
-from custom_components.dimplex_ble.protocol import (
-    ADVANCE_HEATING,
-    AWAY_MODE,
-    BOOST_MAX_MINUTES,
-    BOOST_REMAINING,
-    BOOST_TEMPERATURE,
-    CLOCK,
-    DISPLAY_UNIT,
-    ERROR_STATUS,
-    HEATER_TYPE,
-    HEATING_MODE,
-    OPEN_WINDOW_DETECTION,
-    POWER_LOADING,
-    PREEMPTIVE_HEATING,
-    PRESET_AWAY,
-    PRESET_BOOST,
-    PRODUCT_CODE,
-    RF_VERSION,
-    ROOM_TEMPERATURE,
-    ROOM_TEMPERATURE_OFFSET,
-    SCHEDULE,
-    SCHEDULE_RECORD_LENGTH,
-    SETBACK,
-    SETPOINT,
-    SETPOINT_RANGE,
-    SOUND,
-    TRAC,
-    UI_VERSION,
-    GattAddress,
-    HeaterSnapshot,
-    SchedulePeriod,
-    encode_away_mode,
-    encode_boost_minutes,
-    encode_boost_temperature,
-    encode_preset_mode,
-    encode_schedule_day,
-    encode_setpoint,
-    encode_sound,
-    heating_mode_of,
-    parse_clock,
-    parse_schedule_day,
-    parse_snapshot,
-    parse_sound_enabled,
-)
+from homeassistant.util import dt as dt_util
 
 from .gatt import FakeServices
 
 ADDRESS = "AA:BB:CC:DD:EE:20"
 PIN = "012345"
+
+# GATT addresses (group, characteristic), docs/technical/protocol.md "Characteristic reference".
+GattAddress = tuple[int, int]
+CLOCK: GattAddress = (0, 0x0006)
+HEATING_MODE: GattAddress = (0, 0x1001)
+SCHEDULE: GattAddress = (0, 0x1002)
+DISPLAY_UNIT: GattAddress = (0, 0x1005)
+SETPOINT_RANGE: GattAddress = (0, 0x1006)
+OPEN_WINDOW_DETECTION: GattAddress = (0, 0x1007)
+PREEMPTIVE_HEATING: GattAddress = (0, 0x1008)
+ADVANCE_HEATING: GattAddress = (0, 0x100D)
+ERROR_STATUS: GattAddress = (0, 0x1011)
+SETBACK: GattAddress = (0, 0x1016)
+SETPOINT: GattAddress = (0, 0x1023)
+BOOST_REMAINING: GattAddress = (0, 0x1027)
+BOOST_TEMPERATURE: GattAddress = (0, 0x1028)
+AWAY_MODE: GattAddress = (0, 0x102A)
+TRAC: GattAddress = (1, 0x0002)
+ROOM_TEMPERATURE: GattAddress = (1, 0x0008)
+SOUND: GattAddress = (2, 0x0005)
+ROOM_TEMPERATURE_OFFSET: GattAddress = (2, 0x1019)
+POWER_LOADING: GattAddress = (3, 0x000A)
+UI_VERSION: GattAddress = (3, 0x2001)
+HEATER_TYPE: GattAddress = (3, 0x2005)
+RF_VERSION: GattAddress = (3, 0x2009)
+PRODUCT_CODE: GattAddress = (3, 0x200A)
+
+# protocol.md "Boost": the heater ignores a length above 240 minutes.
+BOOST_MAX_MINUTES = 240
+
+# protocol.md "Heating mode and presets": byte 0 is the mode, byte 1 the programme
+# while byte 0 is 01. Stored modes only; Boost and Away are shown over them.
+_MODE_PAYLOADS = {
+    "manual": bytes.fromhex("020000000000"),
+    "eco": bytes.fromhex("030000000000"),
+    "frost_protect": bytes.fromhex("040000000000"),
+    "user_timer": bytes.fromhex("010300000000"),
+    "home_all_day": bytes.fromhex("010200000000"),
+    "out_all_day": bytes.fromhex("010100000000"),
+}
+_MODE_BY_BYTE = {1: "user_timer", 2: "manual", 3: "eco", 4: "frost_protect"}
+_PROGRAMME_BY_BYTE = {1: "out_all_day", 2: "home_all_day", 3: "user_timer"}
 
 # ATT errors the heater answers with.
 ATT_INVALID_HANDLE = 0x01
@@ -94,9 +92,10 @@ def _temperature_record(selector: int, celsius: float) -> bytes:
 class FakeHeater:
     """One heater: registers, selector reads, schedule, bonds and injected faults.
 
-    Every value is stored as the bytes the real heater holds and decoded with
-    protocol.py, so the fake and the integration share one wire contract. Reads
-    return what the last write left, except where noted below.
+    Every value is stored as the bytes the real heater holds and decoded here with
+    literal layouts from docs/technical/ (never from the integration's code), so
+    a wrong wire encoding in the integration fails the tests. Reads return what
+    the last write left, except Boost minutes, which count down.
     """
 
     def __init__(
@@ -122,27 +121,28 @@ class FakeHeater:
         self.linked_source: str | None = None
         self._ops_until_drop: int | None = None
         self._reject_next_write = False
-        until = datetime(2026, 12, 24, 12, 0)
         self.registers: dict[GattAddress, bytes] = {
             HEATER_TYPE: b"QRAD100E",
             PRODUCT_CODE: b"AM6532",
             RF_VERSION: b"\x02\x00",
             POWER_LOADING: (1000).to_bytes(2, "little") + b"\x00\x00",
-            SETPOINT: encode_setpoint(target_temperature),
+            SETPOINT: bytes((target_temperature, 0)),  # protocol.md 0/0x1023: [degC, 0]
             SETPOINT_RANGE: bytes((5, 0, 30, 0)),
             ERROR_STATUS: b"\x00\x00",
-            HEATING_MODE: encode_preset_mode(preset),
+            HEATING_MODE: _MODE_PAYLOADS[preset],
             OPEN_WINDOW_DETECTION: bytes(9),
             PREEMPTIVE_HEATING: b"\x01",
-            AWAY_MODE: encode_away_mode(away, until),
+            # protocol.md "Away": [active, year-2000, month, day, minute, hour, degC].
+            AWAY_MODE: bytes((int(away), 26, 12, 24, 0, 12, 7)),
             DISPLAY_UNIT: b"\x00",
             ADVANCE_HEATING: b"\x00",
-            BOOST_REMAINING: encode_boost_minutes(boost_minutes),
-            BOOST_TEMPERATURE: encode_boost_temperature(22),
+            BOOST_REMAINING: boost_minutes.to_bytes(2, "little"),  # protocol.md "Boost"
+            BOOST_TEMPERATURE: bytes((22, 0)),  # protocol.md 0/0x1028: [degC, 0]
             SETBACK: bytes((0, 15)),
             ROOM_TEMPERATURE_OFFSET: b"\x00",
-            SOUND: encode_sound(sound),
-            CLOCK: bytes((20, 26, 11, 25, 12, 0, 0)),
+            # protocol.md 2/0x0005: [on, tone, volume].
+            SOUND: bytes((int(sound), 0, 0)),
+            CLOCK: bytes((20, 26, 11, 25, 12, 0, 0)),  # protocol.md "Clock"
         }
         # Selector reads: write the selector, read its record.
         self._records: dict[GattAddress, dict[int, bytes]] = {
@@ -150,6 +150,8 @@ class FakeHeater:
             TRAC: {1: bytes((1, 0, 0))},
             UI_VERSION: {1: bytes((1, 1, 7))},
         }
+        # When the Boost minutes were written: (minutes, Home Assistant time).
+        self._boost_written = (boost_minutes, dt_util.utcnow())
         self._selected: dict[GattAddress, int] = {}
         self.room_temperature = room_temperature
         # (programme, day) -> saved 31-byte record; reads of unsaved days are empty.
@@ -169,22 +171,20 @@ class FakeHeater:
     # --- Decoded state, for assertions ------------------------------------
 
     @property
-    def snapshot(self) -> HeaterSnapshot:
-        """Everything the integration decodes from one poll."""
-        return parse_snapshot(
-            {**self.registers, ROOM_TEMPERATURE: self._records[ROOM_TEMPERATURE][1]},
-            lcd_temperature=self._records[ROOM_TEMPERATURE][2],
-            ui_version=self._records[UI_VERSION][1],
-            trac=self._records[TRAC][1],
-        )
+    def product_code(self) -> str:
+        """The product code, ASCII (protocol.md "Identity", 3/0x200A)."""
+        return self.registers[PRODUCT_CODE].decode("ascii")
 
     @property
-    def target_temperature(self) -> int | None:
-        return self.snapshot.setpoint_c
+    def target_temperature(self) -> int:
+        # protocol.md 0/0x1023: [degC, 0].
+        return self.registers[SETPOINT][0]
 
     @property
-    def room_temperature(self) -> float | None:
-        return self.snapshot.current_temperature_c
+    def room_temperature(self) -> float:
+        # protocol.md "Selector characteristics": [selector, whole degC, tenths].
+        _, whole, tenths = self._records[ROOM_TEMPERATURE][1]
+        return whole + tenths / 10
 
     @room_temperature.setter
     def room_temperature(self, celsius: float) -> None:
@@ -195,42 +195,59 @@ class FakeHeater:
         }
 
     @property
-    def preset(self) -> str | None:
+    def preset(self) -> str:
         """Away and Boost win over the stored heating mode, as on the display."""
-        snapshot = self.snapshot
-        if snapshot.away_active:
-            return PRESET_AWAY
-        if snapshot.boost_minutes_left:
-            return PRESET_BOOST
-        return heating_mode_of(snapshot.operating_mode_hex)
+        if self.away:
+            return "away"
+        if self.boost_minutes:
+            return "boost"
+        mode, programme = self.registers[HEATING_MODE][:2]
+        if mode == 1:
+            return _PROGRAMME_BY_BYTE.get(programme, "user_timer")
+        return _MODE_BY_BYTE[mode]
 
     @property
-    def away(self) -> bool | None:
-        return self.snapshot.away_active
+    def away(self) -> bool:
+        # protocol.md "Away": byte 0 is 00 inactive, 01 active.
+        return self.registers[AWAY_MODE][0] == 1
 
     @property
-    def boost_minutes(self) -> int | None:
-        return self.snapshot.boost_minutes_left
+    def boost_minutes(self) -> int:
+        """Minutes of Boost left; the heater counts down once a minute."""
+        # protocol.md "Boost": 0/0x1027 counts down once a minute, ends at 0.
+        minutes, written_at = self._boost_written
+        elapsed = int((dt_util.utcnow() - written_at).total_seconds() // 60)
+        return max(0, minutes - elapsed)
 
     @property
-    def boost_temperature(self) -> int | None:
-        return self.snapshot.boost_temperature_c
+    def boost_temperature(self) -> int:
+        return self.registers[BOOST_TEMPERATURE][0]  # protocol.md 0/0x1028: [degC, 0]
 
     @property
-    def advance(self) -> bool | None:
-        return self.snapshot.advance_active
+    def advance(self) -> bool:
+        return self.registers[ADVANCE_HEATING][0] == 1  # protocol.md 0/0x100D
 
     @property
-    def sound(self) -> bool | None:
-        return parse_sound_enabled(self.registers[SOUND])
+    def sound(self) -> bool:
+        return self.registers[SOUND][0] == 1  # protocol.md 2/0x0005: [on, tone, volume]
 
     @property
-    def clock(self) -> datetime | None:
-        return parse_clock(self.registers[CLOCK])
+    def clock(self) -> datetime:
+        # protocol.md "Clock": [20, year % 100, month, day, hour, minute, DST flag].
+        _, year, month, day, hour, minute, _ = self.registers[CLOCK]
+        return datetime(2000 + year, month, day, hour, minute)
 
-    def schedule(self, programme: int, day: int) -> tuple[SchedulePeriod, ...] | None:
-        """The periods saved for one timer programme day (empty when unsaved)."""
-        return parse_schedule_day(self._schedule_record(programme, day), programme, day)
+    def schedule(self, programme: int, day: int) -> tuple[tuple[time, time, int], ...]:
+        """The (start, end, degC) periods saved for one timer day (empty if unsaved)."""
+        record = self._schedule_record(programme, day)
+        periods = []
+        # protocol.md "Timer programmes": period i at 3 + 6i, a slot with
+        # start == end is unused.
+        for offset in range(3, 27, 6):
+            start_h, start_m, end_h, end_m, degrees, _ = record[offset : offset + 6]
+            if (start_h, start_m) != (end_h, end_m):
+                periods.append((time(start_h, start_m), time(end_h, end_m), degrees))
+        return tuple(periods)
 
     # --- Fault injection ---------------------------------------------------
 
@@ -272,6 +289,8 @@ class FakeHeater:
     # --- GATT ----------------------------------------------------------------
 
     def read(self, address: GattAddress) -> bytes:
+        if address == BOOST_REMAINING:
+            return self.boost_minutes.to_bytes(2, "little")
         if address in self._records:
             records = self._records[address]
             return records.get(self._selected.get(address, 1), bytes(3))
@@ -293,20 +312,22 @@ class FakeHeater:
             self._write_schedule(payload)
         elif address not in self.registers or address in _READ_ONLY:
             raise gatt_failure(ATT_INVALID_HANDLE)
-        elif address == BOOST_REMAINING and (
-            int.from_bytes(payload, "little") > BOOST_MAX_MINUTES
-        ):
-            pass  # protocol.md: the heater ignores more than 240 minutes
+        elif address == BOOST_REMAINING:
+            minutes = int.from_bytes(payload, "little")
+            if minutes <= BOOST_MAX_MINUTES:  # longer lengths are ignored
+                self._boost_written = (minutes, dt_util.utcnow())
         else:
             # Setpoint, mode, away, setback, offset, sound, display unit, advance,
-            # boost minutes/temperature, clock and the on/off settings read back
-            # as written. Simplest faithful model: ending Boost (0 minutes)
-            # leaves the stored mode untouched, so the heater "returns" to it,
-            # and remaining Boost minutes do not count down with time.
+            # Boost temperature, clock and the on/off settings read back as
+            # written. Ending Boost leaves the stored mode untouched, so the
+            # heater "returns" to it.
             self.registers[address] = payload
 
     def _schedule_record(self, programme: int, day: int) -> bytes:
-        empty = b"\x00" + encode_schedule_day(programme, day, ())[1:]
+        # protocol.md "Timer programmes": an empty day is four 00 00 00 00 15 00 slots.
+        empty = (
+            bytes((0, programme, day)) + bytes.fromhex("000000001500") * 4 + bytes(4)
+        )
         return self._schedules.get((programme, day), empty)
 
     def _write_schedule(self, payload: bytes) -> None:
@@ -314,6 +335,6 @@ class FakeHeater:
         selector, programme, day = payload[:3]
         if selector == 1:
             record = b"\x00" + payload[1:]
-            assert len(record) == SCHEDULE_RECORD_LENGTH
+            assert len(record) == 31  # protocol.md "Timer programmes"
             self._schedules[(programme, day)] = record
         self._schedule_selected = (programme, day)

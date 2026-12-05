@@ -101,6 +101,25 @@ async def test_when_the_boost_preset_is_chosen_then_the_heater_boosts_for_an_hou
     assert then_state(hass, entities["heater"]).attributes["preset_mode"] == "boost"
 
 
+async def test_given_the_boost_preset_is_chosen_when_the_hour_is_up_then_the_thermostat_leaves_boost(
+    hass, fake_bt, freezer
+) -> None:
+    proxy = given_proxy(fake_bt)
+    heater = FakeHeater(preset="manual")
+    entities = await given_paired_heater(hass, fake_bt, proxy, heater)
+    await when_service(
+        hass,
+        "climate",
+        "set_preset_mode",
+        entity_id=entities["heater"],
+        preset_mode="boost",
+    )
+
+    await when_time_passes(hass, freezer, minutes=61)
+
+    assert then_state(hass, entities["heater"]).attributes["preset_mode"] == "manual"
+
+
 async def test_when_the_away_preset_is_chosen_then_the_heater_is_away(
     hass, fake_bt
 ) -> None:

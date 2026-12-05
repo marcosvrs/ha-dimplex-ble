@@ -1,4 +1,9 @@
-"""Given/when/then steps: the only way behaviour tests touch Home Assistant and the fakes."""
+"""Given/when/then steps: the only way behaviour tests touch Home Assistant and the fakes.
+
+Scope: every scenario starts from a heater entry the config flow already
+created. The steps add that entry directly and do not run the flow; the flow's
+own behaviour is tested in test_config_flow.py.
+"""
 
 from __future__ import annotations
 
@@ -40,7 +45,7 @@ async def given_heater_entry(
     heater: FakeHeater,
     **options: Any,
 ) -> EntityIds:
-    """Set up the heater's config entry as the config flow creates it.
+    """Set up the heater's config entry as the config flow creates it, without the flow.
 
     The heater joins the proxy's range; whether it is bonded is the heater's
     own state. Returns the entity ids by their unique-id suffix (``"sound"``).
@@ -49,7 +54,7 @@ async def given_heater_entry(
     if proxy not in fake_bt.proxies:
         fake_bt.add(proxy)
     hass.config.components.update({"bluetooth", "bluetooth_adapters", "esphome"})
-    name = heater.snapshot.product_code
+    name = heater.product_code
     entry = MockConfigEntry(
         domain=DOMAIN,
         title=f"Dimplex Heater {name}",
@@ -79,7 +84,7 @@ async def given_paired_heater(
     **options: Any,
 ) -> EntityIds:
     """Like :func:`given_heater_entry`, for a heater already bonded to the proxy."""
-    heater.bonded.add(proxy.source)
+    proxy.bond_with(heater)
     return await given_heater_entry(hass, fake_bt, proxy, heater, **options)
 
 
@@ -95,7 +100,8 @@ async def when_time_passes(hass: HomeAssistant, freezer: Any, **delta: float) ->
     """Move the clock forward and run what Home Assistant scheduled meanwhile."""
     freezer.tick(timedelta(**delta))
     async_fire_time_changed(hass)
-    await hass.async_block_till_done()
+    # Coordinator polls run as background tasks.
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 def then_state(hass: HomeAssistant, entity_id: str) -> State:

@@ -34,6 +34,13 @@ from .heater import (
 PROXY = "14:C1:9F:21:0E:6A"
 # ESP-IDF status of a refused or orphaned link (esphome-ble-findings.md, RC-3/RC-4).
 GATT_CONNECT_FAILED = 133
+# SMP failure reasons bleak-esphome reports for a pairing (errors.py): the
+# passkey request went unanswered, or the link ended during the pairing.
+SMP_TIMEOUT = 99
+SMP_LINK_LOST = 102
+# HCI "PIN or key missing": the heater has no key for the proxy's bond.
+# Assumed from the Bluetooth spec; not captured on hardware.
+HCI_KEY_MISSING = 0x06
 
 
 def connect_failure(reason: str) -> BleakError:
@@ -60,6 +67,8 @@ class FakeClient:
         self.notify: dict[str, Any] = {}
         self.heater: FakeHeater | None = None
         self._holds_link = False
+        # The link's encryption, started by the heater as the link opens.
+        self._security: asyncio.Task[None] | None = None
         proxy.clients.append(self)
 
     @property
@@ -97,6 +106,8 @@ class FakeClient:
             )
             self._holds_link = True
             self.services = self.heater.services
+            if self.heater is not None:
+                self._security = self.proxy.start_security(self.heater)
         else:
             self.services = self.proxy.services
         self.is_connected = True
@@ -108,10 +119,20 @@ class FakeClient:
                 await self.proxy.pair_gate
             if self.proxy.pair_errors:
                 raise self.proxy.pair_errors.pop(0)
-            if self.heater is not None:
-                await self.proxy.pair_with(self.heater)
+            if self._security is not None:
+                await self._await_security(self._security)
         finally:
             self.events.append("pair_end")
+
+    @staticmethod
+    async def _await_security(security: asyncio.Task[None]) -> None:
+        """Wait for the link's encryption; cancelling pair() does not stop it."""
+        try:
+            await asyncio.shield(security)
+        except asyncio.CancelledError:
+            if not security.cancelled():
+                raise
+            raise pair_failure(SMP_LINK_LOST) from None
 
     async def disconnect(self) -> None:
         self.events.append("disconnect")
@@ -129,6 +150,8 @@ class FakeClient:
         self.disconnected_callback()
 
     def _release_link(self) -> None:
+        if self._security is not None:
+            self._security.cancel()
         if self._holds_link:
             self._holds_link = False
             self.proxy.close_link(self.device.address, self.heater)
@@ -156,7 +179,7 @@ class FakeClient:
         if not heater.link_survives_operation():
             self.link_lost()
             raise BleakError("Not connected")
-        if self.proxy.source not in heater.bonded:
+        if not self.proxy.bonded_on_both_sides(heater):
             raise gatt_failure(ATT_INSUFFICIENT_AUTHENTICATION)
 
     async def read_gatt_char(self, char: FakeChar) -> bytearray:
@@ -247,7 +270,7 @@ class FakeApiClient:
             if self.proxy.on_arm is not None:
                 self.proxy.on_arm(data)
         elif service.name == CLEAR_ACTION:
-            self.proxy.armed = None
+            self.proxy.clear()
         elif service.name == FORCE_DISCONNECT_ACTION:
             self.proxy.force_disconnect(data["address"])
 
@@ -258,6 +281,14 @@ class FakeProxy:
     Two ways to use it. The old way: ``values``/``services`` are the byte map of
     one heater at any address. The new way: ``add_heater`` hosts stateful
     FakeHeaters by address, and slots, pairing and leaked links follow.
+
+    A bond has two sides: ``bonds`` holds the heater addresses this proxy keeps
+    keys for, and each heater's ``bonded`` the proxies it keeps keys for. The
+    heater starts encryption as the link opens (heater-firmware-ghidra.md), so
+    the PIN must be armed before connect. A failed or overlapping encryption
+    deletes the proxy's side of the bond, as with ESP-IDF's
+    ``CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL``
+    (proxy-capacity-benchmark.md, section 4).
 
     ``connection_slots`` bounds simultaneous links. ``uncached_link_limit`` is
     the ESP32-S3 controller limit: with that many links up, a connect without
@@ -277,7 +308,12 @@ class FakeProxy:
         self.events: list[Any] = []
         self.clients: list[FakeClient] = []
         self.heaters: dict[str, FakeHeater] = {}
+        self.bonds: set[str] = set()
         self.uncached_link_limit = uncached_link_limit
+        # Loop turns one encryption takes (0.45 s on hardware); above 0, a
+        # second connect on the proxy can overlap it.
+        self.encryption_turns = 0
+        self._securing: str | None = None
         # The responder's single state: (heater address, armed PIN or None).
         self.armed: tuple[str, int | None] | None = None
         self._pin_armed = asyncio.Event()
@@ -343,9 +379,22 @@ class FakeProxy:
     # --- Hosted heaters ----------------------------------------------------
 
     def add_heater(self, heater: FakeHeater) -> FakeHeater:
-        """Put a heater in this proxy's range, found by its address."""
+        """Put a heater in this proxy's range, found by its address.
+
+        A heater built ``bonded_with`` this proxy is bonded on both sides.
+        """
         self.heaters[heater.address] = heater
+        if self.source in heater.bonded:
+            self.bonds.add(heater.address)
         return heater
+
+    def bond_with(self, heater: FakeHeater) -> None:
+        """Both sides keep the keys of an earlier pairing."""
+        heater.bonded.add(self.source)
+        self.bonds.add(heater.address)
+
+    def bonded_on_both_sides(self, heater: FakeHeater) -> bool:
+        return heater.address in self.bonds and self.source in heater.bonded
 
     def hears(self, address: str) -> bool:
         """Whether this proxy's scanner reports ``address`` right now."""
@@ -431,30 +480,66 @@ class FakeProxy:
         """``dimplex_pin_arm``: target a heater; a PIN below one million answers."""
         pin = None if passkey == TARGET_ONLY else passkey
         self.armed = (address, pin)
-        if pin is not None:
-            self._pin_armed.set()
+        self._pin_armed.set()
+
+    def clear(self) -> None:
+        """``dimplex_pin_clear``: the responder targets no heater."""
+        self.armed = None
+        self._pin_armed.set()
+
+    def _targets(self, address: str) -> bool:
+        return self.armed is not None and self.armed[0] == address
 
     def _armed_pin(self, address: str) -> int | None:
         if self.armed is None or self.armed[0] != address:
             return None
         return self.armed[1]
 
-    async def pair_with(self, heater: FakeHeater) -> None:
-        """Pair a link: succeeds only with the PIN armed here matching the heater's.
+    def start_security(self, heater: FakeHeater) -> asyncio.Task[None]:
+        """The heater opens encryption on a new link (``esp_ble_set_encryption``)."""
+        task = asyncio.ensure_future(self._secure(heater))
+        # pair() reports the outcome; a link closed before pair() just drops it.
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        return task
 
-        A heater that needs pairing shows its PIN and asks the proxy for the
-        passkey; the pairing waits until a PIN is armed.
+    async def _secure(self, heater: FakeHeater) -> None:
+        address = heater.address
+        if self._securing is not None:
+            # A second encryption while one runs fails and costs its bond.
+            self.bonds.discard(address)
+            raise pair_failure(SMP_TIMEOUT)
+        self._securing = address
+        try:
+            for _ in range(self.encryption_turns):
+                await asyncio.sleep(0)
+            if address in self.bonds:
+                if self.source in heater.bonded:
+                    return
+                self.bonds.discard(address)
+                raise pair_failure(HCI_KEY_MISSING)
+            await self._pair_with_passkey(heater)
+        finally:
+            self._securing = None
+
+    async def _pair_with_passkey(self, heater: FakeHeater) -> None:
+        """A new pairing: the heater shows its PIN and asks for the passkey.
+
+        Only a responder that targets this heater answers; a target without a
+        PIN sends the passkey request to Home Assistant and waits for the PIN.
         """
-        if self.source in heater.bonded:
-            return
-        if self._armed_pin(heater.address) is None and self.bluetooth is not None:
-            self.bluetooth.passkey_request(self, heater.address)
-        while (pin := self._armed_pin(heater.address)) is None:
+        address = heater.address
+        if not self._targets(address):
+            raise pair_failure(SMP_TIMEOUT)
+        if self._armed_pin(address) is None and self.bluetooth is not None:
+            self.bluetooth.passkey_request(self, address)
+        while (pin := self._armed_pin(address)) is None:
+            if not self._targets(address):
+                raise pair_failure(SMP_TIMEOUT)
             self._pin_armed.clear()
             await self._pin_armed.wait()
         if not heater.accepts_pin(pin):
             raise pair_failure(SMP_CONFIRM_VALUE_FAILED)
-        heater.bonded.add(self.source)
+        self.bond_with(heater)
 
 
 class FakeBluetooth:

@@ -91,7 +91,7 @@ async def test_given_an_unpaired_heater_when_set_up_with_its_pin_then_it_bonds_t
 
     entities = await given_heater_entry(hass, fake_bt, proxy, heater)
 
-    assert proxy.source in heater.bonded
+    assert proxy.bonded_on_both_sides(heater)
     assert then_state(hass, entities["sound"]).state == "on"
 
 
