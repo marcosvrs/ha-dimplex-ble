@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fakes.heater import PIN, FakeHeater
-from fakes.proxy import FakeProxy
+from fakes.proxy import FakeProxy, connect_failure
 
 from custom_components.dimplex_ble import link as link_module
 from custom_components.dimplex_ble.link import HeaterLink, _proxy_links
@@ -23,7 +23,7 @@ async def spin() -> None:
 
 def one_link_proxy(fake_bt) -> FakeProxy:
     """A proxy where another device's connection leaves heaters one link."""
-    proxy = fake_bt.add(FakeProxy())
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
     for address in ADDRESSES:
         proxy.add_heater(FakeHeater(address, bonded_with=[proxy.source]))
     proxy.occupy_slot("a BLE lock")
@@ -137,3 +137,91 @@ async def test_a_wait_longer_than_a_second_is_logged(
 
     waits = [m for m in caplog.messages if m.startswith("PROXY_LINK_WAIT")]
     assert waits == [f"PROXY_LINK_WAIT {ADDRESSES[1]} via {proxy.source} 4.0s"]
+
+
+def poll(hass, proxy: FakeProxy, address: str):
+    return hass.async_create_task(
+        HeaterLink(hass, address, proxy.source, PIN).async_snapshot()
+    )
+
+
+async def test_a_proxy_reporting_one_slot_gets_one_link_at_a_time(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add(FakeProxy(connection_slots=1))
+    for address in ADDRESSES[:2]:
+        proxy.add_heater(FakeHeater(address, bonded_with=[proxy.source]))
+    proxy.read_gate = hass.loop.create_future()
+    polls = [poll(hass, proxy, address) for address in ADDRESSES[:2]]
+    await spin()
+
+    opened = len(proxy.clients)
+    proxy.read_gate.set_result(None)
+    await asyncio.gather(*polls)
+
+    assert opened == 1
+
+
+async def test_a_connect_given_up_midway_holds_its_link_until_the_proxy_dropped_it(
+    hass, fake_bt
+) -> None:
+    """The leaked link is in no slot allocation: the lease stands for it."""
+    proxy = one_link_proxy(fake_bt)
+    proxy.connect_gate = hass.loop.create_future()
+    proxy.force_disconnect_gate = hass.loop.create_future()
+    given_up = poll(hass, proxy, ADDRESSES[0])
+    await spin()
+    given_up.cancel()
+    proxy.connect_error = connect_failure("timeout")
+    proxy.connect_gate.set_result(None)
+    await spin()
+    proxy.connect_error = proxy.connect_gate = None
+    waiting = poll(hass, proxy, ADDRESSES[1])
+    await spin()
+
+    opened_while_dropping = len(proxy.clients)
+    proxy.force_disconnect_gate.set_result(None)
+    await waiting
+
+    assert opened_while_dropping == 1  # only the given-up connect
+    assert connected_order(proxy) == ADDRESSES[:2]
+    with pytest.raises(asyncio.CancelledError):
+        await given_up
+
+
+async def test_a_poll_cancelled_while_disconnecting_holds_its_link_until_it_is_down(
+    hass, fake_bt
+) -> None:
+    proxy = one_link_proxy(fake_bt)
+    proxy.disconnect_gate = hass.loop.create_future()
+    first = poll(hass, proxy, ADDRESSES[0])
+    await spin()
+    first.cancel()
+    waiting = poll(hass, proxy, ADDRESSES[1])
+    await spin()
+
+    opened_while_disconnecting = len(proxy.clients)
+    proxy.disconnect_gate.set_result(None)
+    proxy.disconnect_gate = None
+    await waiting
+
+    assert opened_while_disconnecting == 1
+    assert connected_order(proxy) == ADDRESSES[:2]
+
+
+async def test_a_proxy_that_does_not_report_its_slots_gets_two_links(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add(FakeProxy(uncached_link_limit=None))
+    for address in ADDRESSES:
+        proxy.add_heater(FakeHeater(address, bonded_with=[proxy.source]))
+    proxy.scanner.free = None  # no slot report
+    proxy.read_gate = hass.loop.create_future()
+    polls = [poll(hass, proxy, address) for address in ADDRESSES]
+    await spin()
+
+    opened = len(proxy.clients)
+    proxy.read_gate.set_result(None)
+    await asyncio.gather(*polls)
+
+    assert opened == 2

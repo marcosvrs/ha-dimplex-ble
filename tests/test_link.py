@@ -780,7 +780,7 @@ async def test_a_held_link_lost_without_a_listener_is_harmless(hass, fake_bt) ->
     assert not link.connected
 
 
-async def test_connect_pair_and_responder_tasks_are_named_after_the_heater(
+async def test_connect_pair_responder_and_disconnect_tasks_are_named_after_the_heater(
     hass, fake_bt, monkeypatch
 ) -> None:
     fake_bt.add()
@@ -799,6 +799,7 @@ async def test_connect_pair_and_responder_tasks_are_named_after_the_heater(
         f"dimplex_ble connect {ADDRESS}",
         f"dimplex_ble pair {ADDRESS}",
         f"dimplex_ble responder clear {ADDRESS}",
+        f"dimplex_ble disconnect {ADDRESS}",
     ]
 
 

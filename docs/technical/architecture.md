@@ -108,9 +108,10 @@ After a [force-disconnect](#force-disconnect-after-a-leaked-link) the link also 
 
 A proxy holds at most 2 links at once (`PROXY_LINKS`). An ESP32-S3 controller refuses a third link that has no GATT cache. That happened after Home Assistant restarts, when every heater connected at once (RC-4, [benchmark](research/proxy-capacity-benchmark.md) section 3). `_ProxyLinks` in [`link.py`](../../custom_components/dimplex_ble/link.py) leases the links:
 
-- A heater takes a lease after the settle wait and the route check, before the security lock. It returns the lease once its link is down, or at once when no link came up.
+- A heater takes a lease after the settle wait and the route check, before the security lock. It returns the lease once its link is down, or at once when no link came up. The disconnect runs to its end, so a cancellation never returns the lease of a link that is still up. A failed disconnect still returns it: a lost lease would block the proxy, while one link too many costs at most one refused connect.
+- A connect given up midway may leave a leaked link that no slot allocation shows. The lease then goes to the background force-disconnect, which returns it once the proxy dropped the link.
 - Waiters get a lease in arrival order. A cancelled waiter leaves the line.
-- Connections of other BLE devices on the proxy lower the limit. The lease counts the proxy's slot allocations that no lease holds, and never goes below 1 link.
+- The proxy's reported slots cap the limit, and connections of other BLE devices lower it: the lease counts the slot allocations that no lease holds. The limit never goes below 1 link, so a device that keeps its connections cannot lock every heater out.
 - A wait longer than 1 second writes a `PROXY_LINK_WAIT` debug line.
 
 The lease lives in `hass.data`, so the config flow's links count too. A link the config flow keeps open for its verification snapshot keeps its lease.

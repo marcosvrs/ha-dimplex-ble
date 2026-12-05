@@ -136,6 +136,8 @@ class FakeClient:
 
     async def disconnect(self) -> None:
         self.events.append("disconnect")
+        if self.proxy.disconnect_gate is not None:
+            await self.proxy.disconnect_gate
         self.is_connected = False
         self._release_link()
         if self.proxy.disconnect_error is not None:
@@ -272,6 +274,8 @@ class FakeApiClient:
         elif service.name == CLEAR_ACTION:
             self.proxy.clear()
         elif service.name == FORCE_DISCONNECT_ACTION:
+            if self.proxy.force_disconnect_gate is not None:
+                await self.proxy.force_disconnect_gate
             self.proxy.force_disconnect(data["address"])
 
 
@@ -338,6 +342,8 @@ class FakeProxy:
         self.read_error: BaseException | None = None
         self.read_gate: asyncio.Future[None] | None = None
         self.disconnect_error: BaseException | None = None
+        self.disconnect_gate: asyncio.Future[None] | None = None
+        self.force_disconnect_gate: asyncio.Future[None] | None = None
         self.api_connected = True
         self.on_arm = None
         self.sees_heater = True
