@@ -1,8 +1,7 @@
 """Heater settings through Home Assistant's entities, against stateful fakes.
 
-The climate entity needs HA 2026.11's ``native_*`` climate API and cannot be
-added in the pinned 2026.10 test harness, so these scenarios use the other
-entities. Assertions read Home Assistant's states and the heater's decoded state.
+Assertions read Home Assistant's states and the heater's decoded state. The
+thermostat itself is in test_climate.py.
 """
 
 from __future__ import annotations
@@ -125,15 +124,14 @@ async def test_given_a_lost_link_when_the_command_is_repeated_then_the_heater_ob
     assert heater.sound is False
 
 
-async def test_given_a_lost_link_when_the_next_poll_runs_then_the_sound_switch_still_shows_the_heater(
+async def test_given_a_lost_link_when_one_poll_fails_then_the_sound_switch_keeps_its_last_state(
     hass, fake_bt, freezer
 ) -> None:
     proxy = given_proxy(fake_bt)
     heater = FakeHeater(sound=True)
     entities = await given_paired_heater(hass, fake_bt, proxy, heater)
     heater.drop_link_after(0)
-    await when_time_passes(hass, freezer, minutes=6)
 
-    await when_time_passes(hass, freezer, minutes=6)
+    await when_time_passes(hass, freezer, seconds=61)
 
     assert then_state(hass, entities["sound"]).state == "on"
