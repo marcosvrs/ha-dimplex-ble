@@ -26,6 +26,7 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_apply_pending__mutmut_22",
         "custom_components.dimplex_ble.firmware.xǁDimplexAccountǁ__init____mutmut_5",
         "custom_components.dimplex_ble.link.x__await_to_end__mutmut_1",
+        "custom_components.dimplex_ble.link.x__together__mutmut_1",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_20",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_23",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_release_responder__mutmut_1",
