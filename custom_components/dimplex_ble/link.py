@@ -53,7 +53,11 @@ from .protocol import (
     parse_snapshot,
 )
 
-CONNECT_TIMEOUT = 15.0
+# Above ESPHome's esp32_ble connection_timeout (20 s by default), which bounds
+# only link establishment: the proxy ends a link that never forms first, so a
+# connect given up here keeps no slot. The slowest measured connect, uncached,
+# took 24.8 s (proxy-capacity-benchmark.md).
+CONNECT_TIMEOUT = 25.0
 OTA_SUBSCRIBE_WAIT_S = 2.0
 _GATT_ERRORS = (BleakError, TimeoutError, OSError)
 # Quiet time a heater needs after a link ends before it accepts a new one.
