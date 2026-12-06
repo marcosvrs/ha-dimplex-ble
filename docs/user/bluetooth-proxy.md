@@ -35,7 +35,7 @@ The setup dialog lists every proxy that hears the heater and runs the PIN respon
 | --- | --- |
 | **Recommended** | The first in the list. Proxies are ordered by: a free connection and fewer than 2 heaters or open connections; then the heater's current proxy; then the strongest signal. |
 | **current** | The proxy the heater uses now. Keeping it needs no PIN. |
-| **⚠ already serves 2 heaters** | 2 or more heaters, or open Bluetooth connections, on this proxy. A third heater won't reconnect after Home Assistant restarts. |
+| **⚠ already serves 2 heaters** | 2 or more heaters, or open Bluetooth connections, on this proxy. A third heater on it is not yet tested. |
 | **⚠ full** | No free connection, so pairing can't start |
 
 Proxies that hear the heater but can't be used are listed under **Not shown**: they lack the PIN responder or are offline.
@@ -46,7 +46,7 @@ A heater stays on the proxy you choose, even if another proxy is closer. To move
 
 Each proxy has 3 Bluetooth connection slots, shared with every other Bluetooth device it connects to. A heater uses a slot only while it updates or runs a command: 5 seconds per update at the median, 15 seconds at the 95th percentile (778 updates, 25 Nov 2026).
 
-Keep at most 2 heaters per ESP32-S3 proxy. With 3, the proxy refuses one heater after every Home Assistant restart ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)).
+Plan at most 2 heaters per proxy. An ESP32-S3 proxy refuses a third connection while two are open ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)), so Home Assistant opens at most 2 connections per proxy and a third heater waits its turn. More heaters per proxy are still being tested, including after a Home Assistant restart, when every heater connects at once.
 
 ## Keep other apps off the proxy
 

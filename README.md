@@ -85,7 +85,7 @@ Each heater becomes one device. Only the thermostat shows on dashboards by defau
 The thermostat shows the room temperature to 0.1 °C and whether the heater is heating. It has two modes:
 
 - **Heat** holds the temperature you set, in whole degrees. Presets: **Manual**, **Eco**, **Frost Protect**, **Boost**, **Away**.
-- **Auto** follows the heater's timer programme. The target shows what the programme holds now: the period's temperature, or between periods the Setback temperature. With Setback off the heater doesn't heat between periods, and the target is empty. Changing the target switches to **Heat** and **Manual**. Select **Auto** to go back to the programme. Presets: **User Timer**, **Home All Day**, **Out All Day**, **Boost**, **Away**.
+- **Auto** follows the heater's timer programme. The target shows what the programme holds now: the period's temperature, or between periods the Setback temperature. With Setback off the heater doesn't heat between periods, and the target is empty. **Advance** swaps this until the next period starts: during a period the target is then the Setback temperature (or empty), and between periods it is the heater's setpoint. Changing the target switches to **Heat** and **Manual**. Select **Auto** to go back to the programme. Presets: **User Timer**, **Home All Day**, **Out All Day**, **Boost**, **Away**.
 
 **Boost** heats to the Boost temperature for the Boost length, then returns to the previous mode. **Away** holds the Away temperature until the Away return time, then returns to the previous mode. During Away the target is the Away temperature, and Boost isn't offered. The heaters have no off mode. The lowest setting is **Frost Protect** (7 °C).
 
@@ -127,7 +127,7 @@ Every action targets one heater by `device_id`.
 | `dimplex_ble.set_schedule` | Replaces the heating periods of one programme on the days you choose. | `programme`: `user_timer`, `home_all_day` or `out_all_day`. `days`: any of `mon` to `sun`. `periods`: up to 4 per day, each with `start` and `end` (`HH:MM`) and `temperature` (°C). `[]` removes all periods. |
 | `dimplex_ble.get_schedule` | Returns the programmes as last read from the heater (`heater`), changes still waiting for the heater (`pending`), the backup copy (`backup`) and the time of the last read (`read_at`). | Optional `programme`. Default: all three. |
 | `dimplex_ble.restore_schedule` | Writes the backup copy back to the heater. Only complete weeks are restored. | Optional `programme`. Default: every programme with a backup. |
-| `dimplex_ble.get_gatt_services` | Returns the heater's Bluetooth services and characteristics, for bug reports. | None |
+| `dimplex_ble.get_gatt_services` | Returns the heater's Bluetooth services and characteristics, for bug reports. | Only `device_id`. |
 
 `set_schedule` writes the same periods to every day you list. For days with different periods, call it once per group of days.
 
@@ -212,7 +212,7 @@ Most problems are in the proxy or the Bluetooth connection, not the heater. Chec
 | No proxy offered | Install the PIN responder on a proxy near the heater, check that the proxy is online, and close any phone app. |
 | No PIN appears | The connection didn't reach the PIN request. Check that the proxy is online, then try another proxy. |
 | Heater stopped responding | Check that other devices on the same proxy still report. Update the proxy's PIN responder package and reboot the proxy. If the repair stays, switch the heater off at the wall for 5 seconds. |
-| Unavailable after a restart | Check the proxy, then move heaters so that no proxy serves more than 2. |
+| Unavailable after a restart | If every heater on a proxy is unavailable, check that proxy. If only one is, and its proxy serves 3 or more heaters, move one with **Reconfigure**. |
 
 The [troubleshooting guide](docs/user/troubleshooting.md) has the details.
 
