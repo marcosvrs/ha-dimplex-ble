@@ -271,3 +271,15 @@ async def test_given_only_an_unusable_scanner_hears_the_heater_when_polls_fail_t
     await when_polls_pass(hass, freezer, 7)
 
     assert stall_repair(hass).translation_key == "heater_stalled"
+
+
+async def test_given_a_proxy_without_the_responder_when_polls_fail_then_no_repair(
+    hass, fake_bt, freezer
+) -> None:
+    """Home Assistant already reports the missing responder on the heater."""
+    proxy, _ = await given_a_leaked_link(hass, fake_bt)
+    proxy.runtime.services = {}  # the responder package was removed
+
+    await when_polls_pass(hass, freezer, 10)
+
+    assert stall_repair(hass) is None

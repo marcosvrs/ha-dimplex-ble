@@ -59,8 +59,11 @@ def async_poll_failed(
     offer one of those proxies (Codex review).
     """
     since = _failing_since(hass)
-    if not responder.is_available(hass, source):
-        # Home Assistant shows the proxy unavailable: its advice would be wrong.
+    if not (
+        responder.is_available(hass, source) and responder.has_responder(hass, source)
+    ):
+        # A proxy problem Home Assistant already reports (proxy unavailable, or
+        # the responder missing): the repair's advice would be wrong.
         async_forget(hass, entry_id)
         return
     now = dt_util.utcnow()
