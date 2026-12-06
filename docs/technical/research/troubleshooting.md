@@ -1,5 +1,7 @@
 # Troubleshooting
 
+> **Historical.** Written during the November 2026 investigation; the repair texts, the 60-second trigger and the 2-heater proxy limit it describes have changed. The current guide is [docs/user/troubleshooting.md](../../user/troubleshooting.md).
+
 Work through the layers in order: Home Assistant, the Bluetooth proxy, the
 Bluetooth connection, and only then the heater. Do not re-enter the PIN or
 reconfigure the heater until the earlier layer works.

@@ -284,10 +284,15 @@ async def test_a_pin_request_without_a_stored_pin_asks_the_user(hass, fake_bt) -
     await hass.async_block_till_done(wait_background_tasks=True)
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
 
+    failing_since = hass.data.setdefault(f"{DOMAIN}_failing_since", {})
+    failing_since[entry.entry_id] = dt_util.utcnow() - timedelta(minutes=4)
+
     fake_bt.passkey_request(proxy)
     await hass.async_block_till_done(wait_background_tasks=True)
     [flow] = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert flow["context"]["source"] == "reauth"
+    # The heater answered: the pairing failing next is no stall.
+    assert entry.entry_id not in failing_since
 
 
 async def test_a_stored_pin_answers_by_itself(hass, fake_bt) -> None:
