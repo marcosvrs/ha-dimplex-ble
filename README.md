@@ -116,7 +116,7 @@ The thermostat shows the room temperature to 0.1 °C and whether the heater is h
 | **Estimated energy** | Estimated power over time, in kWh, for the Energy dashboard. Time while the heater is unreachable is not counted. |
 | **Operating mode**, **Rated power**, **Controller temperature**, **Output power** | Disabled by default. |
 
-Home Assistant also tells you when something needs attention: a repair when a heater stops responding or a schedule change is waiting for an unreachable heater, and a request to pair again when the heater rejects the saved PIN.
+Home Assistant also tells you when something needs attention: a repair when a heater stops responding or a schedule change is waiting for an unreachable heater, and a request to pair again when pairing with the saved PIN fails. [Troubleshooting](docs/user/troubleshooting.md) lists what to check.
 
 ## Actions
 
@@ -126,7 +126,7 @@ Every action targets one heater by `device_id`.
 | --- | --- | --- |
 | `dimplex_ble.set_schedule` | Replaces the heating periods of one programme on the days you choose. | `programme`: `user_timer`, `home_all_day` or `out_all_day`. `days`: any of `mon` to `sun`. `periods`: up to 4 per day, each with `start` and `end` (`HH:MM`) and `temperature` (°C). `[]` removes all periods. |
 | `dimplex_ble.get_schedule` | Returns the programmes as last read from the heater (`heater`), changes still waiting for the heater (`pending`), the backup copy (`backup`) and the time of the last read (`read_at`). | Optional `programme`. Default: all three. |
-| `dimplex_ble.restore_schedule` | Writes the backup copy back to the heater. Only complete weeks are restored. | Optional `programme`. Default: every programme with a backup. |
+| `dimplex_ble.restore_schedule` | Writes the backup copy back to the heater. Only complete weeks are restored: if any chosen programme lacks a complete backup, nothing is written. | Optional `programme`. Default: every programme with a backup. |
 | `dimplex_ble.get_gatt_services` | Returns the heater's Bluetooth services and characteristics, for bug reports. | Only `device_id`. |
 
 `set_schedule` writes the same periods to every day you list. For days with different periods, call it once per group of days.
@@ -219,7 +219,7 @@ The [troubleshooting guide](docs/user/troubleshooting.md) has the details.
 ## Remove the integration
 
 1. Go to **Settings** > **Devices & services** > **Dimplex BLE**.
-2. Delete each heater's entry, and the **Dimplex** entry if you added one.
+2. Delete each heater's entry, and the **Dimplex** entry if you added one. Deleting a heater's entry also deletes its schedule backup: save the output of `dimplex_ble.get_schedule` first if you want to keep it.
 
 The heaters and the proxy firmware stay as they are. To remove the PIN responder from a proxy, delete the `dimplex_pin_responder` package from its ESPHome configuration and install the firmware again.
 
