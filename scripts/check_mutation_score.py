@@ -27,12 +27,12 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.firmware.xǁDimplexAccountǁ__init____mutmut_5",
         "custom_components.dimplex_ble.link.x__await_to_end__mutmut_1",
         "custom_components.dimplex_ble.link.x__together__mutmut_1",
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_20",
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_23",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_18",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_22",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_release_responder__mutmut_1",
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁnote_read__mutmut_9",
         # An initial value every path overwrites before reading it.
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_25",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_24",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_12",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_13",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_14",
@@ -55,10 +55,10 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_reauth__mutmut_11",
         # A dropped argument equal to the API default (connectable=True, step=1,
         # a Store version async_remove never reads).
-        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_25",
+        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_23",
         "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_26",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁroute__mutmut_14",
-        "custom_components.dimplex_ble.x_async_remove_entry__mutmut_21",
+        "custom_components.dimplex_ble.x_async_remove_entry__mutmut_13",
         # The pairing step runs only after _start_pairing set what the assert
         # checks; a repeat progress screen keeps the first screen's waiter.
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pairing__mutmut_2",
@@ -67,7 +67,7 @@ EQUIVALENT_MUTANTS = frozenset(
         # Free slots are only compared with <= 0, and the RSSI fallback only
         # orders proxies without a reading, which the signal class already
         # sorts together: the comparison gives the same result.
-        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_60",
+        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_58",
         "custom_components.dimplex_ble.config_flow.xǁ_Candidateǁsort_key__mutmut_4",
         "custom_components.dimplex_ble.config_flow.xǁ_Candidateǁsort_key__mutmut_5",
         # The fallback is the lower bound itself, so excluding it returns the same.

@@ -259,7 +259,7 @@ The bond belongs to one proxy, so each heater stays pinned to the proxy chosen a
 1. **Slots**: a free slot, then slot information unknown, then no free slot
 2. **Signal**: good, then weak (below −85 dBm), then no reading (ESPHome reports 0 or −127 dBm)
 3. **The current proxy** (reconfiguration), which already holds the bond. It comes after signal, so a weak current proxy is not preselected when another hears the heater well
-4. **Fewer connections**: the larger of the live allocations and the number of other heater entries pinned to that proxy
+4. **Fewer connections**: the larger of the live allocations and the number of heater entries pinned to that proxy (the heater's own entry only counts on its current proxy, which ranks earlier anyway)
 5. **Stronger signal**, then the name
 
 The number of heaters is no limit: the [link lease](#link-lease-per-proxy) keeps each proxy at two links and queues the rest. The −85 dBm line comes from prior art, which reports that links worse than −85 dBm drop ([hardware research](research/dimplex-ble-hardware-research.md)); this project has not measured it. The first option carries the "Recommended" label. Each option shows at most one tag, by priority: "⚠ full", "⚠ weak signal", "current", "Recommended". When every proxy is full, the form shows a warning but still lets the user choose: if the heaters' own links fill the proxy, pairing waits in the lease's line; if other Bluetooth devices hold the slots, the lease still allows one link and the connect can fail.

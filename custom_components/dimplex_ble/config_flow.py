@@ -187,16 +187,16 @@ def _survey_proxies(
     hass: HomeAssistant,
     address: str,
     current: str | None = None,
-    entry_id: str | None = None,
 ) -> _ProxySurvey:
     """Rank the proxies that hear the heater (``_Candidate.sort_key``)."""
     own = address.upper()
-    # Other heaters pinned to a proxy connect through it on every update; this
-    # heater's own entry is excluded because a repair has just released it.
+    # Heaters pinned to a proxy connect through it on every update. The
+    # heater's own entry counts on its current proxy too, which is harmless:
+    # the current proxy ranks before the connection count.
     pinned: dict[str, int] = {}
     for entry in hass.config_entries.async_entries(DOMAIN):
         source = entry.data.get(CONF_PROXY_SOURCE)
-        if entry.entry_id != entry_id and source and entry.disabled_by is None:
+        if source and entry.disabled_by is None:
             pinned[source] = pinned.get(source, 0) + 1
     survey = _ProxySurvey()
     for seen in bluetooth.async_scanner_devices_by_address(
@@ -542,7 +542,6 @@ class DimplexBleConfigFlow(ConfigFlow, domain=DOMAIN):
             return self._start_pairing()
         repair = entry is not None
         current = entry.data[CONF_PROXY_SOURCE] if entry is not None else None
-        entry_id = entry.entry_id if entry is not None else None
         if entry is not None:
             # A connected heater does not advertise, so no proxy can be offered
             # until the running link is released (one central at a time).
@@ -553,7 +552,7 @@ class DimplexBleConfigFlow(ConfigFlow, domain=DOMAIN):
         # before it would offer just the proxy that held the link.
         if repair:
             await self._async_wait_for_proxy(address)
-        survey = _survey_proxies(self.hass, address, current, entry_id)
+        survey = _survey_proxies(self.hass, address, current)
         placeholders = {"name": self._name or address, "proxy_notes": survey.notes}
         if not survey.candidates and not repair:
             return self.async_abort(
