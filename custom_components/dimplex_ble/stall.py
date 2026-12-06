@@ -59,11 +59,10 @@ def async_poll_failed(
     offer one of those proxies (Codex review).
     """
     since = _failing_since(hass)
-    scanner = bluetooth.async_scanner_by_source(hass, source)
     if not (
         responder.is_available(hass, source)
         and responder.has_responder(hass, source)
-        and scanner is not None
+        and (scanner := bluetooth.async_scanner_by_source(hass, source)) is not None
         and scanner.connector is not None
     ):
         # A proxy problem, not the heater: proxy unavailable, the responder
