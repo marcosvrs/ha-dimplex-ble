@@ -2,7 +2,7 @@
 
 Control Dimplex PLXE panel heaters from Home Assistant over Bluetooth, without the Dimplex cloud.
 
-Each heater connects through an ESPHome Bluetooth proxy. From Home Assistant you set the temperature, the mode and the timer programmes, and you start Away or Boost. The heater's settings show up as entities. This integration is unofficial. It contacts Dimplex only for firmware updates, and only if you sign in.
+Each heater connects through an ESPHome Bluetooth proxy. From Home Assistant you set the temperature, the mode and the timer programmes, and you start Away or Boost. The heater's settings show up as entities. Control stays local. The integration contacts Dimplex only if you sign in, to check for and download firmware updates. This integration is unofficial.
 
 > [!WARNING]
 > A heater's Bluetooth can stop working until you switch the heater off and on at the wall. Every heater we tested did this at least once. While Bluetooth is stopped, Home Assistant can't read or change the heater. Put your heating times into the heater's own timer programmes: the heater keeps running them without Bluetooth.
@@ -42,12 +42,14 @@ Not supported: products that use the Dimplex Control hub, Q-Rad radiators, stora
 
 1. In HACS, add this repository as a custom repository of type **Integration**. Install **Dimplex BLE** and restart Home Assistant.
    Without HACS, copy `custom_components/dimplex_ble` into `config/custom_components` and restart.
-2. Go to **Settings** > **Devices & services** and accept the discovered heater. You can also start setup yourself: [![Add integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=dimplex_ble). If a menu appears, choose **Add a heater**.
+2. Go to **Settings** > **Devices & services** and accept the discovered heater. You can also start setup yourself: [![Add integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=dimplex_ble). If a menu appears, choose **Add a heater**, then choose the heater from the list.
 3. Choose the Bluetooth proxy. The recommended one is already selected.
 4. Select **Submit**. The heater shows its PIN for about 30 seconds.
 5. Choose **Enter PIN** and type it. If the PIN is gone, choose **Show PIN again**.
 
 The heater appears as **Dimplex Heater AMxxxx**. It stays on the proxy you chose.
+
+If the proxy is already paired with the heater, setup finishes without asking for the PIN, and Home Assistant doesn't store one. That works until the heater asks for its PIN again, for example after it lost the pairing: Home Assistant then asks you to pair it again. Firmware updates also need the stored PIN.
 
 Each proxy in the list carries one tag:
 
@@ -83,9 +85,9 @@ Each heater becomes one device. Only the thermostat shows on dashboards by defau
 The thermostat shows the room temperature to 0.1 °C and whether the heater is heating. It has two modes:
 
 - **Heat** holds the temperature you set, in whole degrees. Presets: **Manual**, **Eco**, **Frost Protect**, **Boost**, **Away**.
-- **Auto** follows the heater's timer programme. The target shows what the programme holds now: the period's temperature, or the Setback temperature between periods. Changing the target switches to **Heat** and **Manual**. Select **Auto** to go back to the programme. Presets: **User Timer**, **Home All Day**, **Out All Day**, **Boost**, **Away**.
+- **Auto** follows the heater's timer programme. The target shows what the programme holds now: the period's temperature, or between periods the Setback temperature. With Setback off the heater doesn't heat between periods, and the target is empty. Changing the target switches to **Heat** and **Manual**. Select **Auto** to go back to the programme. Presets: **User Timer**, **Home All Day**, **Out All Day**, **Boost**, **Away**.
 
-**Boost** heats to the Boost temperature for the Boost length, then returns to the previous mode. **Away** holds the Away temperature until the Away return time, then returns to the previous mode. During Away the target is the Away temperature. The heaters have no off mode. The lowest setting is **Frost Protect** (7 °C).
+**Boost** heats to the Boost temperature for the Boost length, then returns to the previous mode. **Away** holds the Away temperature until the Away return time, then returns to the previous mode. During Away the target is the Away temperature, and Boost isn't offered. The heaters have no off mode. The lowest setting is **Frost Protect** (7 °C).
 
 ### Settings
 
@@ -127,7 +129,9 @@ Every action targets one heater by `device_id`.
 | `dimplex_ble.restore_schedule` | Writes the backup copy back to the heater. Only complete weeks are restored. | Optional `programme`. Default: every programme with a backup. |
 | `dimplex_ble.get_gatt_services` | Returns the heater's Bluetooth services and characteristics, for bug reports. | None |
 
-`set_schedule` reads each day back and fails if the heater didn't keep it. If the heater can't be reached, the action still succeeds: Home Assistant keeps the change, even across restarts, shows a repair, and writes the change as soon as the heater answers.
+`set_schedule` writes the same periods to every day you list. For days with different periods, call it once per group of days.
+
+It writes the days one at a time, reads each one back, and fails if the heater didn't keep it. If the connection drops part way, the days already written stay written. If the heater can't be reached, the action still succeeds: Home Assistant keeps the unwritten days, even across restarts, shows a repair, and writes them as soon as the heater answers. A day the heater refuses is dropped from that queue.
 
 The backup copy starts with the first complete read of all 7 days. After that it changes only when you save through Home Assistant. A heater reset to its factory programmes therefore never overwrites it. [Timer programmes](docs/user/schedules.md) describes the format.
 
@@ -191,7 +195,7 @@ Setting the return time starts Away. At that time the heater goes back to its pr
 ## Known limitations
 
 - **Bluetooth can stop.** After an unexpected disconnect, a heater's Bluetooth can stop until you power-cycle it. Home Assistant shows the repair **Heater stopped responding**.
-- **2 heaters per proxy.** An ESP32-S3 proxy refuses a third connection while two are open ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)). The integration opens at most 2 connections per proxy, so a third heater waits its turn. More than 2 heaters per proxy is untested.
+- **Plan at most 2 heaters per proxy.** An ESP32-S3 proxy refuses a third connection while two are open ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)). The integration therefore opens at most 2 connections per proxy, and a third heater waits its turn instead. More heaters per proxy are still being tested, including after a Home Assistant restart, when every heater connects at once.
 - **One connection at a time.** While a phone app is connected, Home Assistant can't reach the heater.
 - **The pairing belongs to the proxy.** Moving a heater to another proxy needs the PIN again.
 - **No off mode and no locks.** The heaters accept no Standby command over Bluetooth. The child lock and the heater lock work only on the keypad.
@@ -201,14 +205,14 @@ Setting the return time starts Away. At that time the heater goes back to its pr
 
 ## Troubleshooting
 
-Most problems are in the proxy or the Bluetooth connection, not the heater. Check them in this order: the proxy, the connection, then the heater. Entering the PIN again rarely helps.
+Most problems are in the proxy or the Bluetooth connection, not the heater. Check them in this order: Home Assistant, the proxy, the connection, then the heater. Entering the PIN again rarely helps.
 
-| Problem | First thing to try |
+| Problem | What to check, in order |
 | --- | --- |
-| No proxy offered | Install the PIN responder on a proxy near the heater, and close any phone app. |
-| No PIN appears | The connection didn't reach the PIN request. Check the proxy, then try another one. |
-| Heater stopped responding | Switch the heater off at the wall for 5 seconds. |
-| Unavailable after a restart | Move heaters so that no proxy serves more than 2. |
+| No proxy offered | Install the PIN responder on a proxy near the heater, check that the proxy is online, and close any phone app. |
+| No PIN appears | The connection didn't reach the PIN request. Check that the proxy is online, then try another proxy. |
+| Heater stopped responding | Check that other devices on the same proxy still report. Update the proxy's PIN responder package and reboot the proxy. If the repair stays, switch the heater off at the wall for 5 seconds. |
+| Unavailable after a restart | Check the proxy, then move heaters so that no proxy serves more than 2. |
 
 The [troubleshooting guide](docs/user/troubleshooting.md) has the details.
 
