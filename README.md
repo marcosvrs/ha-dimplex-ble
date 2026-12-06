@@ -5,7 +5,7 @@ Control Dimplex PLXE panel heaters from Home Assistant over Bluetooth, without t
 Each heater connects through an ESPHome Bluetooth proxy. From Home Assistant you set the temperature, the mode and the timer programmes, and you start Away or Boost. The heater's settings show up as entities. Control stays local. The integration contacts Dimplex only if you sign in, to check for and download firmware updates. This integration is unofficial.
 
 > [!WARNING]
-> A heater's Bluetooth can stop working until you switch the heater off and on at the wall. Every heater we tested did this at least once. While Bluetooth is stopped, Home Assistant can't read or change the heater. Put your heating times into the heater's own timer programmes: the heater keeps running them without Bluetooth.
+> A heater's Bluetooth can stop working until you switch the heater off and on at its isolator switch, circuit breaker or fuse. Every heater we tested did this at least once. While Bluetooth is stopped, Home Assistant can't read or change the heater. Put your heating times into the heater's own timer programmes: the heater keeps running them without Bluetooth.
 
 - [Supported heaters](#supported-heaters)
 - [What you need](#what-you-need)
@@ -197,7 +197,7 @@ Setting the return time starts Away. At that time the heater goes back to its pr
 - **Bluetooth can stop.** After an unexpected disconnect, a heater's Bluetooth can stop until you power-cycle it. Home Assistant shows the repair **Heater stopped responding**.
 - **Plan at most 2 heaters per proxy.** An ESP32-S3 proxy refuses a third connection while two are open ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)). The integration therefore opens at most 2 connections per proxy, and a third heater waits its turn instead. More heaters per proxy are still being tested, including after a Home Assistant restart, when every heater connects at once.
 - **One connection at a time.** While a phone app is connected, Home Assistant can't reach the heater.
-- **The pairing belongs to the proxy.** Moving a heater to another proxy needs the PIN again.
+- **The pairing belongs to the proxy.** Moving a heater to a proxy it isn't paired with needs the PIN again.
 - **No off mode and no locks.** The heaters accept no Standby command over Bluetooth. The child lock and the heater lock work only on the keypad.
 - **Manual at 19 °C or lower shows Eco.** The heater switches itself to Eco. Use 20 °C or higher to stay in Manual.
 - **Schedules aren't edited as calendar events.** Use `dimplex_ble.set_schedule`.
@@ -211,7 +211,7 @@ Most problems are in the proxy or the Bluetooth connection, not the heater. Chec
 | --- | --- |
 | No proxy offered | Install the PIN responder on a proxy near the heater, check that the proxy is online, and close any phone app. |
 | No PIN appears | The connection didn't reach the PIN request. Check that the proxy is online, then try another proxy. |
-| Heater stopped responding | Check that other devices on the same proxy still report. Update the proxy's PIN responder package and reboot the proxy. If the repair stays, switch the heater off at the wall for 5 seconds. |
+| Heater stopped responding | Check that other devices on the same proxy still report. Update the proxy's PIN responder package. If the repair stays, reboot the proxy; if it still stays, switch the heater off at its isolator, circuit breaker or fuse for at least 5 seconds. |
 | Unavailable after a restart | If every heater on a proxy is unavailable, check that proxy. If only one is, and its proxy serves 3 or more heaters, move one with **Reconfigure**. |
 
 The [troubleshooting guide](docs/user/troubleshooting.md) has the details.

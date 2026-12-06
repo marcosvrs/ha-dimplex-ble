@@ -40,7 +40,7 @@ The setup dialog lists every proxy that hears the heater and runs the PIN respon
 
 Proxies that hear the heater but can't be used are listed under **Not shown**: they lack the PIN responder or are offline.
 
-A heater stays on the proxy you choose, even if another proxy is closer. To move it, select **Reconfigure** on the heater's entry and type the PIN.
+A heater stays on the proxy you choose, even if another proxy is closer. To move it, select **Reconfigure** on the heater's entry. Type the PIN if the heater asks for it: a proxy already paired with the heater doesn't need it.
 
 ## Plan proxy capacity
 
