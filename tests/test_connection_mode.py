@@ -516,7 +516,7 @@ async def test_a_link_lost_in_a_slow_read_fails_the_poll(
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
     coordinator.async_settings_due()
-    coordinator.async_schedules_due()
+    coordinator.timers.async_mark_due()
 
     async def lose_link(*args, **kwargs):
         proxy.clients[-1].is_connected = False  # supervision timeout

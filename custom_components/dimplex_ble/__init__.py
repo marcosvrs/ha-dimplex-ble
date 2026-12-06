@@ -61,7 +61,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> b
     )
     coordinator = DimplexCoordinator(hass, entry, link)
     entry.runtime_data = coordinator
-    await coordinator.schedule_keeper.async_load()
+    await coordinator.timers.keeper.async_load()
 
     async def _async_close_on_stop(event: Event) -> None:
         """Close the link cleanly so the proxy does not keep it (core#187087)."""
@@ -107,7 +107,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> b
     )
     entry.async_on_unload(
         async_track_time_interval(
-            hass, coordinator.async_schedules_due, SCHEDULE_UPDATE_INTERVAL
+            hass, coordinator.timers.async_mark_due, SCHEDULE_UPDATE_INTERVAL
         )
     )
 

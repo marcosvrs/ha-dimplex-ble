@@ -30,10 +30,9 @@ from .const import (
 from .errors import (
     DimplexError,
     HeaterAuthError,
-    HeaterUnavailableError,
     to_homeassistant_error,
 )
-from .link import HeaterLink, WeekSchedule
+from .link import HeaterLink
 from .protocol import (
     ADVANCE_HEATING,
     AWAY_MODE,
@@ -47,7 +46,6 @@ from .protocol import (
     PRESET_MANUAL,
     PRESET_USER_TIMER,
     ROOM_TEMPERATURE_OFFSET,
-    SCHEDULE_PROGRAMMES,
     SETBACK,
     SETBACK_TEMPERATURE_MAX_C,
     SETBACK_TEMPERATURE_MIN_C,
@@ -58,12 +56,10 @@ from .protocol import (
     DimplexProtocolError,
     GattAddress,
     HeaterSnapshot,
-    SchedulePeriod,
     encode_away_mode,
     encode_boost_minutes,
     encode_boost_temperature,
     encode_preset_mode,
-    encode_schedule_day,
     encode_setback,
     encode_setpoint,
     encode_sound,
@@ -77,7 +73,7 @@ from .protocol import (
     parse_temperature_offset,
 )
 from .requested import Requested
-from .schedule_keeper import ScheduleKeeper
+from .schedules import TimerProgrammes
 
 _LOGGER = logging.getLogger(__name__)
 # Time the heater takes to restore its mode after Boost is ended.
@@ -137,20 +133,14 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         self._requested_settings: Requested[GattAddress] = Requested()
         # Slow reads ride on the next poll's connection (both link modes).
         self._settings_due = True
-        # Timer programme -> 7 days (Monday first); a day is None when unread.
-        self.schedules: dict[str, WeekSchedule] = {}
-        self._schedules_due = True
         # Serializes every Away check-and-write with the writes that leave Away:
         # ANY write of the Away record makes the heater enter Away (ledger,
         # 2026-11-24 18:44/18:48), so a stale "active" check must never write
         # after Away was left. Never held across polls.
         self._away_lock = asyncio.Lock()
-        self.schedule_keeper = ScheduleKeeper(hass, entry.entry_id, entry.title)
-        self._applying_pending = False
-        # Saves and the flush of waiting changes never interleave, so a newer
-        # save cannot be overwritten by an older waiting one.
-        self._schedule_lock = asyncio.Lock()
-        self.schedules_read_at: datetime | None = None
+        self.timers = TimerProgrammes(
+            hass, entry, link, self.async_command, self.async_update_listeners
+        )
         self._missed_polls = 0
 
     @property
@@ -181,16 +171,14 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 schedules,
             ) = await self.link.async_snapshot(
                 tuple(SLOW_SETTINGS) if self._settings_due else (),
-                tuple(SCHEDULE_PROGRAMMES.values()) if self._schedules_due else (),
+                self.timers.records_due(),
             )
             if self._settings_due:
                 # Stay due until every setting was read (a failed read must not
                 # confirm a value just written).
                 self._settings_due = not set(SLOW_SETTINGS) <= set(settings)
                 self._apply_settings(settings)
-            if self._schedules_due and schedules:
-                self._schedules_due = False
-                self._apply_schedules(schedules)
+            self.timers.async_poll_read(schedules)
         except HeaterAuthError as err:
             # The heater answered (it asked for a PIN): not a stall.
             stall.async_poll_ok(
@@ -227,33 +215,8 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         stall.async_poll_ok(
             self.hass, self.config_entry.entry_id, self.config_entry.title
         )
-        if self.schedule_keeper.pending and not self._applying_pending:
-            # The heater answers again: write the changes that waited for it.
-            self._applying_pending = True
-            self.config_entry.async_create_background_task(
-                self.hass,
-                self._async_apply_pending(),
-                "dimplex_ble pending schedule",
-            )
+        self.timers.async_poll_ok()
         return snapshot
-
-    async def _async_apply_pending(self) -> None:
-        """Write the schedule changes saved while the heater was unreachable."""
-        try:
-            async with self._schedule_lock:
-                # Read only now: a save that ran first has already cleared it.
-                for preset, days in list(self.schedule_keeper.pending.items()):
-                    await self._async_save_schedule(preset, dict(days))
-        except HomeAssistantError as err:
-            # A refused day is dropped (it would never be kept): say so.
-            log = (
-                _LOGGER.warning
-                if err.translation_key == "schedule_not_saved"
-                else _LOGGER.debug
-            )
-            log("Pending schedule for %s not written: %s", self.link.address, err)
-        finally:
-            self._applying_pending = False
 
     @callback
     def async_handle_advertisement(
@@ -416,134 +379,11 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             self.data = dataclasses.replace(self.data, **shown)
             self.async_update_listeners()
 
-    async def async_save_schedule(
-        self, preset: str, days: dict[int, tuple[SchedulePeriod, ...]]
-    ) -> None:
-        """Save days of a programme (see :meth:`_async_save_schedule`)."""
-        async with self._schedule_lock:
-            await self._async_save_schedule(preset, days)
-
-    async def _async_save_schedule(
-        self, preset: str, days: dict[int, tuple[SchedulePeriod, ...]]
-    ) -> None:
-        """Save whole days of a programme and verify each by reading it back.
-
-        Days are saved one by one. If the link fails part-way, the days already
-        read back are kept, every programme is read again in the background,
-        and the error says how many days were saved. Running the action again
-        is safe: it replaces the same days. (No rollback: undoing would need
-        more writes over the link that just failed.)
-        """
-        programme = SCHEDULE_PROGRAMMES[preset]
-        try:
-            payloads = {
-                day: encode_schedule_day(programme, day, periods)
-                for day, periods in days.items()
-            }
-        except DimplexProtocolError as err:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="invalid_schedule",
-                translation_placeholders={"reason": str(err)},
-            ) from err
-        expected = {
-            day: tuple(sorted(periods, key=lambda period: period.start))
-            for day, periods in days.items()
-        }
-        readback: dict[int, tuple[SchedulePeriod, ...] | None] = {}
-        try:
-            await self.async_command(
-                self.link.async_save_schedule(programme, payloads, readback)
-            )
-        except HomeAssistantError as err:
-            self._store_schedule_days(preset, readback)
-            self._schedules_due = True  # every programme is read again
-            saved = self._note_saved(preset, expected, readback)
-            if err.translation_key != HeaterUnavailableError.translation_key:
-                raise
-            # Unreachable: the days not yet saved wait for the heater (on disk);
-            # the heater runs its programme without Bluetooth meanwhile.
-            self.schedule_keeper.queue(
-                preset, {d: p for d, p in expected.items() if d not in saved}
-            )
-            return
-        self._store_schedule_days(preset, readback)
-        if self._note_saved(preset, expected, readback) != set(expected):
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="schedule_not_saved"
-            )
-
-    def _note_saved(
-        self,
-        preset: str,
-        expected: dict[int, tuple[SchedulePeriod, ...]],
-        readback: dict[int, tuple[SchedulePeriod, ...] | None],
-    ) -> set[int]:
-        """Back up the days the heater kept; a refused day is not retried."""
-        saved = set()
-        for day, periods in readback.items():
-            if periods == expected[day]:
-                self.schedule_keeper.note_saved(preset, day, periods)
-                saved.add(day)
-            else:
-                self.schedule_keeper.drop(preset, day)
-        return saved
-
-    async def async_restore_schedule(self, preset: str | None = None) -> None:
-        """Write the backup copy of one programme (or all) back to the heater."""
-        backup = self.schedule_keeper.backup
-        presets = [preset] if preset is not None else list(backup)
-        # Restoring part of a week would leave the rest as the heater has it,
-        # which after a reset is not what the user saved: only whole weeks.
-        if not presets or any(p not in backup or None in backup[p] for p in presets):
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="no_schedule_backup"
-            )
-        for name in presets:
-            days = {d: p for d, p in enumerate(backup[name]) if p is not None}
-            await self.async_save_schedule(name, days)
-
-    def _store_schedule_days(
-        self, preset: str, readback: dict[int, tuple[SchedulePeriod, ...] | None]
-    ) -> None:
-        """Show the read-back days in the calendars."""
-        if not readback:
-            return
-        week: WeekSchedule = list(self.schedules.get(preset, [None] * 7))
-        for day, periods in readback.items():
-            week[day] = periods
-        self.schedules = {**self.schedules, preset: week}
-        self.async_update_listeners()
-
     @callback
     def async_settings_due(self, now: datetime | None = None) -> None:
         """Read the slow settings on the next poll."""
         del now
         self._settings_due = True
-
-    @callback
-    def async_schedules_due(self, now: datetime | None = None) -> None:
-        """Read the timer programmes on the next poll.
-
-        Schedules change only on the heater, in the Dimplex app or through the
-        set_schedule action.
-        """
-        del now
-        self._schedules_due = True
-
-    def _apply_schedules(self, schedules: dict[int, WeekSchedule]) -> None:
-        """Store the programmes by preset and notify listeners on change."""
-        by_preset = {
-            preset: schedules[programme]
-            for preset, programme in SCHEDULE_PROGRAMMES.items()
-            if programme in schedules
-        }
-        self.schedules_read_at = dt_util.utcnow()
-        for preset, week in by_preset.items():
-            self.schedule_keeper.note_read(preset, week)
-        if by_preset != self.schedules:
-            self.schedules = by_preset
-            self.async_update_listeners()
 
     def target_temperature_c(self, now: datetime | None = None) -> int | None:
         """Return the temperature the heater heats towards now (not in Boost or
@@ -568,7 +408,7 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             return data.setpoint_c
         setback = self.settings.get(SETBACK)
         held = parse_setback_temperature(setback) if parse_setback(setback) else None
-        week = self.schedules.get(PRESET_USER_TIMER if mode == "timer" else mode)
+        week = self.timers.weeks.get(PRESET_USER_TIMER if mode == "timer" else mode)
         local = dt_util.as_local(now or dt_util.now())
         # The last measured heater offset: 0 after a successful sync, kept
         # while a sync write fails or sync is off.

@@ -48,7 +48,7 @@ def timer(hass, *, setback: bytes | None, mode: str = USER_TIMER, setpoint: int 
         result.settings[SETBACK] = setback
     week = [None] * 7
     week[THURSDAY] = MORNING
-    result.schedules = {"user_timer": week}
+    result.timers.weeks = {"user_timer": week}
     return result
 
 
@@ -70,7 +70,7 @@ async def test_a_period_boundary_changes_the_target_without_a_new_snapshot(
     assert heater.target_temperature_c(at(6, 14)) == 8
     assert heater.target_temperature_c(at(6, 15)) == 20
     assert heater.target_temperature_c(at(7, 30)) == 8
-    heater.schedules = {}  # programme not read yet: the heater's setpoint
+    heater.timers.weeks = {}  # programme not read yet: the heater's setpoint
     assert heater.target_temperature_c(at(6, 30)) == 8
 
 
@@ -100,7 +100,7 @@ async def test_the_heater_clock_decides(hass) -> None:
 
 async def test_auto_without_a_programme_read_shows_nothing(hass) -> None:
     heater = timer(hass, setback=None)
-    heater.schedules = {}
+    heater.timers.weeks = {}
     assert heater.target_temperature_c(at(6, 30)) is None
     unknown = timer(hass, setback=None, mode=UNKNOWN_TIMER, setpoint=20)
     assert unknown.target_temperature_c(at(6, 30)) == 20  # read as User Timer
@@ -111,6 +111,6 @@ async def test_home_all_day_follows_its_own_programme(hass) -> None:
     heater = timer(hass, setback=b"\x01\x08", mode="0102")
     home: list[tuple[SchedulePeriod, ...] | None] = [None] * 7
     home[THURSDAY] = (SchedulePeriod(time(6), time(22), 23),)
-    heater.schedules = {**heater.schedules, "home_all_day": home}
+    heater.timers.weeks = {**heater.timers.weeks, "home_all_day": home}
 
     assert heater.target_temperature_c(at(10)) == 23
