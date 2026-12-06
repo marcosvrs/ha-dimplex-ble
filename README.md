@@ -34,7 +34,7 @@ Not supported: products that use the Dimplex Control hub, Q-Rad radiators, stora
 ## What you need
 
 - **Home Assistant** 2026.12 or newer, with the ESPHome integration.
-- **An ESP32 Bluetooth proxy** with ESPHome 2026.11.0 or newer and the Dimplex PIN responder package, within Bluetooth range of the heater. Plan at most 2 heaters per proxy. [Set up a Bluetooth proxy](docs/user/bluetooth-proxy.md) explains how.
+- **An ESP32 Bluetooth proxy** with ESPHome 2026.11.0 or newer and the Dimplex PIN responder package, within good Bluetooth range of the heater. [Set up a Bluetooth proxy](docs/user/bluetooth-proxy.md) explains how.
 - **The heater's PIN.** The heater shows a 6-digit PIN on its display while Home Assistant pairs with it. You type it once.
 - **No phone app connected.** A heater accepts one Bluetooth connection at a time. Close ConfigR or the Dimplex app first.
 
@@ -57,8 +57,8 @@ A proxy in the list may carry one tag:
 | --- | --- |
 | **Recommended** | The best proxy for this heater |
 | **current** | The proxy the heater uses now (when you reconfigure) |
-| **⚠ already serves 2 heaters** | 2 or more heaters, or open Bluetooth connections, use this proxy. Adding a third heater to it is untested |
-| **⚠ full** | The proxy has no free connection |
+| **⚠ weak signal** | The proxy hears the heater only weakly (below −85 dBm), so connections may fail. Prefer a nearer proxy |
+| **⚠ full** | The proxy has no free connection right now. Pairing may wait, or fail if other Bluetooth devices hold the connections |
 
 To move a heater to another proxy, select **Reconfigure** on its entry. Type the PIN if the heater asks for it; a proxy already paired with the heater doesn't need it. The pairing belongs to the proxy, not to Home Assistant.
 
@@ -137,7 +137,7 @@ The backup copy starts with the first complete read of all 7 days. After that it
 
 ## How often it updates
 
-Home Assistant connects to each heater once a minute, reads it and disconnects. Commands connect when you send them. A command can wait first: up to 10 seconds after the heater's last connection ended, and for a free connection if 2 heaters on the same proxy are connected.
+Home Assistant connects to each heater once a minute, reads it and disconnects. Commands connect when you send them. A command can wait first: up to 10 seconds after the heater's last connection ended, and for a free connection while 2 other heaters on the same proxy are connected.
 
 | What | How often |
 | --- | --- |
@@ -195,7 +195,7 @@ Setting the return time starts Away. At that time the heater goes back to its pr
 ## Known limitations
 
 - **A heater can stop answering.** Home Assistant then shows the repair **Heater stopped responding**. Follow [Troubleshooting](docs/user/troubleshooting.md#heater-stopped-responding): check the proxy first, power-cycle the heater last.
-- **Plan at most 2 heaters per proxy.** An ESP32-S3 proxy refuses a third connection while two are open ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)). The integration therefore opens at most 2 connections per proxy, and a third heater waits its turn instead. More heaters per proxy are still being tested, including after a Home Assistant restart, when every heater connects at once.
+- **At most 2 connections per proxy at once.** An ESP32-S3 proxy refuses a third connection while two are open ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)), so further heaters on the same proxy wait their turn. In short benchmark runs one ESP32-S3 proxy kept up with 5 heaters; longer use, more heaters and a Home Assistant restart with many heaters on one proxy are untested. [Plan proxy capacity](docs/user/bluetooth-proxy.md#plan-proxy-capacity) has the numbers.
 - **One connection at a time.** While a phone app is connected, Home Assistant can't reach the heater.
 - **The pairing belongs to the proxy.** Moving a heater to a proxy it isn't paired with needs the PIN again.
 - **No off mode and no locks.** The heaters accept no Standby command over Bluetooth. The child lock and the heater lock work only on the keypad.
@@ -211,8 +211,9 @@ Most problems are in the proxy or the Bluetooth connection, not the heater. Chec
 | --- | --- |
 | No proxy offered | Install the PIN responder on a proxy near the heater, check that the proxy is online, and close any phone app. |
 | No PIN appears | The connection didn't reach the PIN request. Check that the proxy is online, then try another proxy. |
-| Heater stopped responding | Check that other devices on the same proxy still report. Update the proxy's PIN responder package. If the repair stays, reboot the proxy; if it still stays, switch the heater off at its isolator, circuit breaker or fuse for at least 5 seconds. |
-| Unavailable after a restart | If every heater on a proxy is unavailable, check that proxy. If only one is, and its proxy serves 3 or more heaters, move one with **Reconfigure**. |
+| Heater stopped responding | Check that the heater is switched on. Update the proxy's PIN responder package. If the repair stays, restart the proxy; if it still stays, switch the heater off at its isolator, circuit breaker or fuse for at least 5 seconds. |
+| Heater out of reach of its proxy | Other proxies hear the heater: move it with **Reconfigure**, or move its proxy nearer. |
+| Unavailable after a restart | If every heater on a proxy is unavailable, check that proxy. If only one is, open **Reconfigure**: if its proxy is tagged **⚠ weak signal**, move the heater to a proxy that hears it well. |
 
 The [troubleshooting guide](docs/user/troubleshooting.md) has the details.
 
