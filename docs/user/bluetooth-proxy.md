@@ -48,7 +48,7 @@ Each proxy has 3 Bluetooth connection slots, shared with every other Bluetooth d
 
 In a benchmark, an ESP32-S3 proxy refused a third connection that still had to discover the heater's services ([benchmark](../technical/research/proxy-capacity-benchmark.md#3-simultaneous-links)), so this integration opens at most 2 heater connections per proxy and further heaters wait their turn. There is no fixed number of heaters per proxy:
 
-- In 4-minute benchmark runs, one ESP32-S3 proxy polled 5 heaters with no failure (4–5 Dec 2026). About 6 heaters per ESP32-S3 proxy is a planning estimate, not a measurement ([benchmark](../technical/research/proxy-capacity-benchmark.md)).
+- In 4-minute benchmark runs, one ESP32-S3 proxy polled 5 heaters with no failure (4–5 Dec 2026). About 9 heaters per ESP32-S3 proxy is a planning estimate for the current fast poll, keeping a third of its capacity free; it is not a measurement ([benchmark](../technical/research/proxy-capacity-benchmark.md)).
 - Longer use with that many heaters, and a Home Assistant restart with many heaters on one proxy, are untested.
 - Every heater must be heard well by its proxy: avoid proxies tagged **⚠ weak signal**.
 
