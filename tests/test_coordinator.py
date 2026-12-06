@@ -193,6 +193,20 @@ async def test_waiting_changes_are_written_by_one_task_at_a_time(hass) -> None:
     assert link.save.await_count == 2
 
 
+@pytest.mark.parametrize(
+    "error", [HeaterUnavailableError("away"), HeaterAuthError("rejected")]
+)
+async def test_a_failed_poll_writes_no_waiting_change(hass, error) -> None:
+    coordinator, link = make(hass)
+    coordinator.timers.keeper.queue("user_timer", {0: (PERIOD,)})
+    link.error = error
+
+    await coordinator.async_refresh()
+
+    assert pending_tasks() == []
+    assert link.save.await_count == 0
+
+
 async def test_a_waiting_day_the_heater_refuses_is_a_warning(hass, caplog) -> None:
     coordinator, link = make(hass)
     coordinator.timers.keeper.queue("user_timer", {0: (PERIOD,)})
@@ -216,7 +230,7 @@ async def test_a_waiting_change_failing_otherwise_is_no_warning(hass, caplog) ->
     coordinator, link = make(hass)
     coordinator.timers.keeper.queue("user_timer", {0: (PERIOD,)})
     link.save.side_effect = CharacteristicError("no schedule characteristic")
-    caplog.set_level(logging.DEBUG, "custom_components.dimplex_ble.coordinator")
+    caplog.set_level(logging.DEBUG, "custom_components.dimplex_ble.schedules")
 
     await coordinator.async_refresh()
     await asyncio.gather(*pending_tasks())
