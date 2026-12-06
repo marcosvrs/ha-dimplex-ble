@@ -96,7 +96,7 @@ The thermostat shows the room temperature to 0.1 °C and whether the heater is h
 | **Advance** | Swaps the current timer period between heating and not heating until the next period starts. Timer presets only. |
 | **Setback** | In **Auto**, holds the Setback temperature between heating periods. |
 | **Setback temperature** | The temperature Setback holds, 8 to 19 °C. |
-| **Boost temperature** | The temperature Boost heats to, within the heater's range. |
+| **Boost temperature** | The temperature the next Boost heats to, within the heater's range. To change a Boost already running, change the thermostat target. |
 | **Away return time** | When Away ends. Setting it starts Away. |
 | **Away temperature** | The temperature Away holds, 7 to 18 °C. You can change it only while Away is on. |
 | **Adaptive start** | Starts heating early, so the room is warm when a timer period begins. Use the same setting for all heaters in a room. |
@@ -137,7 +137,7 @@ The backup copy starts with the first complete read of all 7 days. After that it
 
 ## How often it updates
 
-Home Assistant connects to each heater once a minute, reads it and disconnects. Commands connect when you send them. If 2 heaters on the same proxy are connected at that moment, a command waits for one of them to finish, usually a few seconds.
+Home Assistant connects to each heater once a minute, reads it and disconnects. Commands connect when you send them. A command can wait first: up to 10 seconds after the heater's last connection ended, and for a free connection if 2 heaters on the same proxy are connected.
 
 | What | How often |
 | --- | --- |
@@ -148,7 +148,7 @@ Home Assistant connects to each heater once a minute, reads it and disconnects. 
 
 A change made on the heater's buttons shows in Home Assistant within a minute, or within 5 minutes for the settings in the second row.
 
-A change made in Home Assistant shows at once, while it is still being written to the heater. Writing takes 5 to 10 seconds. If it fails, the entity shows the heater's value again and Home Assistant shows the error.
+A change to an entity shows at once, while it is still being written to the heater. Writing takes 5 to 10 seconds. If it fails, Home Assistant shows the error and the entity goes back to the last value read from the heater until the next update confirms what the heater holds. Schedule changes show in the calendars only after the heater has saved them and Home Assistant has read them back; changes waiting for an unreachable heater show only in `get_schedule`.
 
 One missed update keeps the last values. After two missed updates in a row, the heater shows as unavailable.
 
