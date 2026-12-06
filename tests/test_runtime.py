@@ -71,7 +71,7 @@ def make_entry(hass, **data) -> MockConfigEntry:
 
 async def setup(hass, entry) -> bool:
     result = await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     return result
 
 
@@ -140,7 +140,7 @@ async def test_a_reload_names_the_device_after_the_current_title(hass, fake_bt) 
 
     hass.config_entries.async_update_entry(entry, title="Bedroom heater")
     assert await hass.config_entries.async_reload(entry.entry_id) is False
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     device = dr.async_get(hass).async_get_device_by_identifier(
         (DOMAIN, ADDRESS.lower()), entry.entry_id
@@ -168,17 +168,17 @@ async def test_runtime_rejection_starts_reauth_and_stops_polling(hass, fake_bt) 
     proxy.pair_errors = [pair_failure(81)]
 
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     pairings = proxy.events.count("pair_start")
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert len(reauth_flows(hass)) == 1
     assert hass.states.get(UNIT).state == "unavailable"
     assert proxy.events.count("pair_start") == pairings
     # Advertisements must not restart pairing with the rejected PIN either.
     fake_bt.advertise(PROXY)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert proxy.events.count("pair_start") == pairings
 
 
@@ -191,15 +191,15 @@ async def test_transient_failure_recovers_on_the_next_poll(hass, fake_bt) -> Non
 
     # One missed poll keeps the last state; the second in a row does not.
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(UNIT).state == "celsius"
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=122))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(UNIT).state == "unavailable"
     assert reauth_flows(hass) == []
 
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=183))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(UNIT).state == "celsius"
 
 
@@ -244,7 +244,7 @@ async def test_advertisement_on_the_pinned_proxy_refreshes_an_unavailable_heater
     proxy.sees_heater = False
     for seconds in (61, 122):  # the second missed poll in a row
         async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(UNIT).state == "unavailable"  # ROUTE_NOT_SEEN
     refreshes = []
     request_refresh = coordinator.async_request_refresh
@@ -256,17 +256,17 @@ async def test_advertisement_on_the_pinned_proxy_refreshes_an_unavailable_heater
     coordinator.async_request_refresh = counted_refresh
 
     fake_bt.advertise(other.source)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert refreshes == []
 
     # The heater re-advertises identical data on the pinned proxy.
     fake_bt.advertise(PROXY)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert len(refreshes) == 1
     assert hass.states.get(UNIT).state == "celsius"
 
     fake_bt.advertise(PROXY)  # available again: no refresh storm
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert len(refreshes) == 1
 
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -287,7 +287,7 @@ async def test_command_rejection_starts_reauth(hass, fake_bt) -> None:
         await coordinator.async_write((0, 0x1005), b"\x01")
 
     assert err.value.translation_key == "reauth_required"
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert len(reauth_flows(hass)) == 1
 
 
@@ -323,11 +323,11 @@ async def test_home_assistant_stop_closes_the_link(hass, fake_bt) -> None:
 
     link = entry.runtime_data.link
     hass.bus.async_fire("some_other_event")
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     await link.async_write(SOUND, b"\x01\x00\x00")  # still open
 
     hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert proxy.events[-1] == "disconnect"
     with pytest.raises(HeaterUnavailableError):
@@ -343,10 +343,10 @@ async def test_sound_is_read_on_its_own_slow_schedule(hass, fake_bt) -> None:
     proxy.values[(2, 0x0005)] = b"\x00\x00\x00"
 
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5, seconds=1))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     # The timer marks the settings due; the next poll reads them.
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5, seconds=12))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert proxy.events.count(("read", "00000005-0000-1000-8000-00805f9b34fb")) > reads
     assert coordinator.settings.get(SOUND) == b"\x00\x00\x00"

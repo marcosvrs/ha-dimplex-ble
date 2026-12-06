@@ -184,12 +184,46 @@ class FakeClient:
         if not self.proxy.bonded_on_both_sides(heater):
             raise gatt_failure(ATT_INSUFFICIENT_AUTHENTICATION)
 
+    async def _in_flight(self) -> None:
+        """One GATT operation's round trip: ``gatt_turns`` loop turns."""
+        proxy = self.proxy
+        proxy.in_flight += 1
+        proxy.peak_in_flight = max(proxy.peak_in_flight, proxy.in_flight)
+        try:
+            for _ in range(proxy.gatt_turns):
+                await asyncio.sleep(0)
+        finally:
+            proxy.in_flight -= 1
+
+    async def set_connection_params(
+        self,
+        min_interval: int,
+        max_interval: int,
+        latency: int,
+        timeout: int,  # noqa: ASYNC109 (the bleak-esphome signature)
+    ) -> None:
+        self.events.append(
+            ("connection_params", min_interval, max_interval, latency, timeout)
+        )
+        if self.proxy.connection_params_gate is not None:
+            await self.proxy.connection_params_gate
+        if self.proxy.connection_params_error is not None:
+            raise self.proxy.connection_params_error
+
     async def read_gatt_char(self, char: FakeChar) -> bytearray:
         self.events.append(("read", char.uuid))
         if self.proxy.read_error is not None:
             raise self.proxy.read_error
         if self.proxy.read_gate is not None:
-            await self.proxy.read_gate
+            try:
+                await self.proxy.read_gate
+            except asyncio.CancelledError:
+                # A cancelled read may take a while to unwind (its API request).
+                if self.proxy.read_unwind_gate is not None:
+                    await self.proxy.read_unwind_gate
+                self.events.append(("read_unwound", char.uuid))
+                raise
+        await self._in_flight()
         self._begin_operation()
         address = self._address(char)
         if self.heater is not None:
@@ -199,6 +233,7 @@ class FakeClient:
 
     async def write_gatt_char(self, char: FakeChar, data: bytes, response: bool):
         self.events.append(("write", char.uuid, bytes(data), response))
+        await self._in_flight()
         self._begin_operation()
         address = self._address(char)
         if self.heater is not None:
@@ -340,6 +375,14 @@ class FakeProxy:
         self.pair_errors: list[BaseException] = []
         self.pair_gate: asyncio.Future[None] | None = None
         self.read_error: BaseException | None = None
+        # Loop turns each GATT read or write takes; above 0, operations sent
+        # together overlap, and peak_in_flight counts how many did at most.
+        self.read_unwind_gate: asyncio.Future[None] | None = None
+        self.gatt_turns = 0
+        self.in_flight = 0
+        self.peak_in_flight = 0
+        self.connection_params_error: BaseException | None = None
+        self.connection_params_gate: asyncio.Future[None] | None = None
         self.read_gate: asyncio.Future[None] | None = None
         self.disconnect_error: BaseException | None = None
         self.disconnect_gate: asyncio.Future[None] | None = None

@@ -63,6 +63,14 @@ _GATT_ERRORS = (BleakError, TimeoutError, OSError)
 # users to wait about 10 s after a link ends so the product can go to sleep
 # (docs/technical/research/configr-firmware-analysis.md).
 HEATER_SETTLE_S = 10.0
+# Connection parameters asked for once per link, in the ESPHome API's units
+# (1.25 ms, 1.25 ms, events, 10 ms): a 7.5-15 ms interval, no slave latency and
+# a 4 s supervision timeout. The heater asks for slave latency 4, which lets it
+# skip 4 connection events per request; with these parameters the GATT part of
+# a poll took 3.0 s instead of 5.2 s (proxy-capacity-benchmark.md, section 2).
+CONNECTION_PARAMS = (6, 12, 0, 400)
+# A refusal only costs speed, so the poll waits at most this long for the reply.
+CONNECTION_PARAMS_TIMEOUT_S = 5.0
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -277,19 +285,61 @@ async def _read_schedules(
     return schedules
 
 
+async def _together(tasks: list[asyncio.Task[Any]]) -> None:
+    """Wait for GATT operations sent together; one failure cancels the rest.
+
+    The proxy queues them on the link, so their round trips overlap instead of
+    waiting for each other (proxy-capacity-benchmark.md, section 2).
+    """
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        # The others end before the caller disconnects and returns the lease,
+        # also when the caller is cancelled meanwhile (as in _await_to_end).
+        cancelled = False
+        while not all(task.done() for task in tasks):
+            try:
+                await asyncio.wait(tasks)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError from None
+        raise
+
+
+async def _read_room_temperatures(
+    client: BaseBleakClient,
+) -> tuple[bytes | None, bytes | None]:
+    """Both room temperature records: one selector, so one after the other."""
+    room = await _read_selector(client, ROOM_TEMPERATURE, 1)
+    return room, await _read_selector(client, ROOM_TEMPERATURE, 2)
+
+
 async def _read_snapshot(client: BaseBleakClient) -> HeaterSnapshot:
-    """Read every mapped field on an authenticated link."""
-    values: dict[GattAddress, bytes] = {}
-    for address in SNAPSHOT_FIELDS:
-        if (raw := await _read_optional(client, address)) is not None:
-            values[address] = raw
-    if (room := await _read_selector(client, ROOM_TEMPERATURE, 1)) is not None:
+    """Read every mapped field on an authenticated link, all reads together."""
+    plain = [
+        asyncio.ensure_future(_read_optional(client, address))
+        for address in SNAPSHOT_FIELDS
+    ]
+    rooms = asyncio.ensure_future(_read_room_temperatures(client))
+    trac = asyncio.ensure_future(_read_selector(client, TRAC, 1))
+    ui_version = asyncio.ensure_future(_read_selector(client, UI_VERSION, 1))
+    await _together([*plain, rooms, trac, ui_version])
+    values = {
+        address: raw
+        for address, task in zip(SNAPSHOT_FIELDS, plain, strict=True)
+        if (raw := task.result()) is not None
+    }
+    room, lcd_temperature = rooms.result()
+    if room is not None:
         values[ROOM_TEMPERATURE] = room
-    lcd_temperature = await _read_selector(client, ROOM_TEMPERATURE, 2)
-    trac = await _read_selector(client, TRAC, 1)
-    ui_version = await _read_selector(client, UI_VERSION, 1)
     return parse_snapshot(
-        values, lcd_temperature=lcd_temperature, ui_version=ui_version, trac=trac
+        values,
+        lcd_temperature=lcd_temperature,
+        ui_version=ui_version.result(),
+        trac=trac.result(),
     )
 
 
@@ -314,6 +364,7 @@ class HeaterLink:
         # Heater clock minus local time (s) at the last check, for diagnostics.
         self.clock_offset_s: float | None = None
         self._clock_due = False
+        self._params_due = False
         # Called with the link's scanner when a held link drops without our
         # disconnect (the heater or the proxy ended it).
         self.on_link_lost: Callable[[BaseHaScanner | None], None] | None = None
@@ -560,6 +611,9 @@ class HeaterLink:
         async with self._lock:
             client = await self._ensure_link(self._passkey, fresh=False)
             try:
+                if self._params_due:
+                    self._params_due = False
+                    await self._set_connection_params(client)
                 if self._clock_due:
                     self._clock_due = False
                     await self._check_clock(client)
@@ -591,6 +645,25 @@ class HeaterLink:
                     # (RC-2/RC-3); only the finished link is released here, on
                     # every outcome (a refused write must not hold the slot).
                     await self._disconnect("done")
+
+    async def _set_connection_params(self, client: BaseBleakClient) -> None:
+        """Ask for a fast link without slave latency; a refusal costs only speed.
+
+        Outside the proxy's security lock, so a slow reply delays no other
+        heater's pairing.
+        """
+        set_params = getattr(client, "set_connection_params", None)
+        if set_params is None:  # not a bleak-esphome client
+            return
+        try:
+            async with asyncio.timeout(CONNECTION_PARAMS_TIMEOUT_S):
+                await set_params(*CONNECTION_PARAMS)
+        except _GATT_ERRORS as err:
+            # pragma: no mutate start
+            _LOGGER.debug(
+                "CONN_PARAMS %s failed %s: %s", self.address, type(err).__name__, err
+            )
+            # pragma: no mutate end
 
     async def _check_clock(self, client: BaseBleakClient) -> None:
         """Read the heater clock; set it when it is more than 60 s off.
@@ -851,6 +924,7 @@ class HeaterLink:
             await self._disconnect("pair_failed")
             raise
         self._clock_due = True
+        self._params_due = True
         return client
 
     async def _pair(self, client: BaseBleakClient) -> None:

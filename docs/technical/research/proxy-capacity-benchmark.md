@@ -118,7 +118,7 @@ Not in this estimate:
 ## 7. What raises the number, in order
 
 1. **Keep the connect-and-pair lock and add the link queue** (PR B). Limit 2 links per proxy: it avoids the S3's 3rd-uncached-link refusal, and a 3rd link added no throughput.
-2. **Make the poll faster** (PR D): call `set_connection_params` (7.5-15 ms, latency 0) after pairing, send independent reads together, and read the static fields once. Measured: GATT 5.2 s to 2.0 s, throughput 9.5 to 13.8 polls per minute.
+2. **Make the poll faster** (PR D): call `set_connection_params` (7.5-15 ms, latency 0) after pairing, send independent reads together, and read the static fields once. Measured: GATT 5.2 s to 2.0 s, throughput 9.5 to 13.8 polls per minute. Done in PR D without the last part: with the reads sent together, the static fields cost almost nothing (architecture.md, "A fast poll").
 3. **Keep the bond after a failed encryption** (PR C): set `CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL: "n"` in the proxy's `sdkconfig_options`, and test it on one proxy first. Today one failed encryption costs a re-pairing with the PIN.
 4. **Shorten the connect**. It is now the largest part of the time the lock is held. Not measured here: an Ethernet board, which removes Wi-Fi coexistence, and the proxy's scan parameters.
 

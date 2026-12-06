@@ -73,6 +73,8 @@ async def test_connect_then_pair_then_gatt_in_order(hass, fake_bt) -> None:
         "pair_start",
         "pair_end",
         "action",
+        # Once per link, after the pairing released the proxy's security lock.
+        "connection_params",
     ]
     assert proxy.events[1] == ("connect", False, True)
     assert proxy.actions == [
@@ -318,7 +320,8 @@ async def test_snapshot_and_write_are_serialized(hass, fake_bt) -> None:
     await asyncio.sleep(0)
     write = hass.async_create_task(link.async_write(SETPOINT, b"\x16\x00"))
     await asyncio.sleep(0)
-    assert "write" not in kinds(proxy.events)
+    # The snapshot's own selector writes may go out; the setpoint write waits.
+    assert not [e for e in proxy.events if e[:1] == ("write",) and e[2] == b"\x16\x00"]
 
     proxy.read_gate.set_result(None)
     await snapshot

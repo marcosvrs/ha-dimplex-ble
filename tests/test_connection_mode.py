@@ -53,13 +53,13 @@ def make_entry(hass, **options) -> MockConfigEntry:
 
 async def setup(hass, entry) -> DimplexCoordinator:
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry.runtime_data
 
 
 async def advance(hass, seconds: float) -> None:
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 def issue(hass, entry):
@@ -117,7 +117,7 @@ async def test_abnormal_drop_and_silence_raise_the_repair_once(
 
     # The user power-cycles the heater: any scanner hearing it clears the repair.
     fake_bt.advertise(OTHER)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert issue(hass, entry) is None
     assert any(
         r.levelno == logging.INFO and "responds again" in r.getMessage()
@@ -329,7 +329,7 @@ async def test_shared_settings_apply_to_every_heater(hass, fake_bt) -> None:
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {CONF_SYNC_CLOCK: False, CONF_BOOST_MINUTES: 30.0}
     )
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert settings.options == {CONF_SYNC_CLOCK: False, CONF_BOOST_MINUTES: 30}
@@ -354,6 +354,7 @@ async def test_per_poll_refresh_connects_pairs_reads_then_disconnects(
         "pair_start",
         "pair_end",
         "action",
+        "connection_params",
     ]
     # The first poll reads the due sound value inside its own connection.
     assert cycle.count("connect") == cycle.count("disconnect") == 1
@@ -461,6 +462,7 @@ async def test_per_poll_commands_connect_and_disconnect(hass, fake_bt) -> None:
         "pair_start",
         "pair_end",
         "action",
+        "connection_params",
         "write",
         "disconnect",
     ]
@@ -539,11 +541,11 @@ async def test_a_pin_request_without_a_stored_pin_asks_the_user(hass, fake_bt) -
 
     fake_bt.passkey_request(proxy, address="AA:BB:CC:DD:EE:99")  # another heater
     fake_bt.passkey_request(proxy, device_id="unknown-device")  # not our proxy
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
 
     fake_bt.passkey_request(proxy)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     [flow] = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert flow["context"]["source"] == "reauth"
 
@@ -553,7 +555,7 @@ async def test_a_stored_pin_answers_by_itself(hass, fake_bt) -> None:
     await setup(hass, make_entry(hass))
 
     fake_bt.passkey_request(proxy)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
 
 
@@ -572,7 +574,7 @@ async def test_a_repair_raised_before_a_reload_is_cleared_when_heard(
         translation_key="heater_stalled",
     )
     assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     entry.runtime_data.stall.async_heard()
 
@@ -906,7 +908,7 @@ async def test_a_repair_left_inactive_by_a_restart_is_raised_again(
     )
     registry.issues[key] = dataclasses.replace(registry.issues[key], active=False)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.state is ConfigEntryState.SETUP_RETRY
 
     clock.now += STALL_WINDOW + 1
@@ -963,7 +965,7 @@ async def test_a_heater_silent_through_setup_retries_raises_the_repair(
     proxy.sees_heater = False
     entry = make_entry(hass)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.state is ConfigEntryState.SETUP_RETRY
     assert issue(hass, entry) is None
 
@@ -986,11 +988,11 @@ async def test_a_heater_back_before_the_window_ends_raises_nothing(
     proxy.sees_heater = False
     entry = make_entry(hass)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     proxy.sees_heater = True  # power-cycled within the minute
     await hass.config_entries.async_reload(entry.entry_id)  # the next retry
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.state is ConfigEntryState.LOADED
     assert not stall.silent_since(hass)
 
@@ -1016,7 +1018,7 @@ async def test_an_interrupted_silence_between_retries_starts_afresh(
     proxy.sees_heater = False
     entry = make_entry(hass)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     clock.now += 30
     if gap == "heard":
@@ -1042,7 +1044,7 @@ async def test_a_sighting_long_before_the_retry_counts_from_the_sighting(
     proxy.sees_heater = False
     entry = make_entry(hass)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     clock.now += 10
     fake_bt.advertise(PROXY)  # heard once in the gap, then silent again
@@ -1067,7 +1069,7 @@ async def test_a_weaker_proxy_hearing_the_heater_counts_as_a_sighting(
     proxy.scanner.discovered_device_timestamps[ADDRESS] = clock.now - 100  # stale
     entry = make_entry(hass)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     clock.now += 30
     fake_bt.advertise(OTHER)  # only the far proxy hears it, in the gap
@@ -1090,7 +1092,7 @@ async def test_a_sighting_between_retries_clears_a_shown_repair(
     proxy.sees_heater = False
     entry = make_entry(hass)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     clock.now += STALL_WINDOW + 1
     await advance(hass, 700)
     assert issue(hass, entry) is not None
@@ -1115,7 +1117,7 @@ async def test_a_sighting_after_a_proxy_reconnect_clears_a_shown_repair(
     proxy.sees_heater = False
     entry = make_entry(hass)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     clock.now += STALL_WINDOW + 1
     await advance(hass, 700)
     assert issue(hass, entry) is not None
@@ -1142,7 +1144,7 @@ async def test_a_sighting_before_a_proxy_reconnect_still_counts(
     proxy.sees_heater = False
     entry = make_entry(hass)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     clock.now += STALL_WINDOW + 1
     await advance(hass, 700)
     assert issue(hass, entry) is not None
