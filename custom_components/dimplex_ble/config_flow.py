@@ -204,9 +204,7 @@ def _survey_proxies(
         scanner = seen.scanner
         source = scanner.source
         name = _friendly_name(hass, source, scanner.name)
-        if not responder.has_responder(hass, source) or not responder.is_available(
-            hass, source
-        ):
+        if not responder.can_route(hass, scanner):
             survey.not_selectable.append(name)
             continue
         allocations = scanner.get_allocations()

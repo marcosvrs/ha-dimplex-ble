@@ -74,11 +74,10 @@ def async_poll_failed(
     if now - since.setdefault(entry_id, now) < STALL_AFTER:
         return
     # Only a proxy Reconfigure offers counts: connectable, with the responder,
-    # API connected. habluetooth drops connectable sightings after ~195 s.
+    # API connected, a connector. habluetooth drops connectable sightings
+    # after ~195 s.
     heard_elsewhere = any(
-        (other := seen.scanner.source) != source
-        and responder.has_responder(hass, other)
-        and responder.is_available(hass, other)
+        seen.scanner.source != source and responder.can_route(hass, seen.scanner)
         for seen in bluetooth.async_scanner_devices_by_address(
             hass, address, connectable=True
         )

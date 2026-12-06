@@ -253,7 +253,9 @@ async def test_given_a_heater_no_proxy_hears_when_polls_fail_for_5_minutes_then_
     assert stall_repair(hass).translation_key == "heater_stalled"
 
 
-@pytest.mark.parametrize("unusable", ["passive", "no_responder", "offline"])
+@pytest.mark.parametrize(
+    "unusable", ["passive", "no_responder", "offline", "no_connector"]
+)
 async def test_given_only_an_unusable_scanner_hears_the_heater_when_polls_fail_then_the_repair_is_the_general_one(
     hass, fake_bt, freezer, unusable
 ) -> None:
@@ -263,6 +265,8 @@ async def test_given_only_an_unusable_scanner_hears_the_heater_when_polls_fail_t
     )
     other.connectable = unusable != "passive"
     other.runtime.available = unusable != "offline"
+    if unusable == "no_connector":
+        other.scanner.connector = None
     heater = FakeHeater(ADDRESS)
     await given_paired_heater(hass, fake_bt, proxy, heater)
     other.add_heater(heater)

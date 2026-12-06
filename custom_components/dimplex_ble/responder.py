@@ -8,7 +8,7 @@ and into the recorder's ``call_service`` events.
 from __future__ import annotations
 
 import logging
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from aioesphomeapi import DeviceInfo, UserService
 from aioesphomeapi.client import APIClient, ExecuteServiceDataType
@@ -18,6 +18,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
 from .errors import HeaterUnavailableError, ResponderMissingError
+
+if TYPE_CHECKING:
+    from homeassistant.components.bluetooth import BaseHaScanner
 
 ARM_ACTION = "dimplex_pin_arm"
 CLEAR_ACTION = "dimplex_pin_clear"
@@ -137,6 +140,20 @@ def is_available(hass: HomeAssistant, source: str) -> bool:
     """Return whether the proxy's ESPHome API is connected right now."""
     runtime = _proxy(hass, source)
     return runtime is not None and runtime.available
+
+
+def can_route(hass: HomeAssistant, scanner: BaseHaScanner) -> bool:
+    """Return whether a heater link could go through this scanner now.
+
+    Matches ``HeaterLink.route``: the proxy's API is connected, it has the
+    responder, and its scanner can open connections.
+    """
+    source = scanner.source
+    return (
+        scanner.connector is not None
+        and has_responder(hass, source)
+        and is_available(hass, source)
+    )
 
 
 async def _execute(

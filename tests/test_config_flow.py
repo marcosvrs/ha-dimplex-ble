@@ -548,6 +548,8 @@ async def test_proxy_choice_recommends_a_free_proxy_with_fewer_heaters(
     plain.scanner.name = "Kitchen"
     offline = fake_bt.add(named("AA:00:00:00:00:06", "Attic"))
     offline.runtime.available = False
+    unready = fake_bt.add(named("AA:00:00:00:00:07", "Loft"))
+    unready.scanner.connector = None  # HeaterLink.route could not use it
 
     result = await proxy_form(hass)
 
@@ -561,7 +563,7 @@ async def test_proxy_choice_recommends_a_free_proxy_with_fewer_heaters(
     assert result["data_schema"]({})[CONF_PROXY_SOURCE] == quiet.source
     assert result["errors"] == {}
     assert result["description_placeholders"]["proxy_notes"] == (
-        "\n\nNot shown: Attic, Kitchen (missing Dimplex firmware or offline)."
+        "\n\nNot shown: Attic, Kitchen, Loft (missing Dimplex firmware or offline)."
     )
     assert result["description_placeholders"]["name"] == "AM6532"
     hass.config_entries.flow.async_abort(result["flow_id"])

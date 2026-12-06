@@ -67,7 +67,7 @@ EQUIVALENT_MUTANTS = frozenset(
         # Free slots are only compared with <= 0, and the RSSI fallback only
         # orders proxies without a reading, which the signal class already
         # sorts together: the comparison gives the same result.
-        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_66",
+        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_60",
         "custom_components.dimplex_ble.config_flow.xǁ_Candidateǁsort_key__mutmut_4",
         "custom_components.dimplex_ble.config_flow.xǁ_Candidateǁsort_key__mutmut_5",
         # The fallback is the lower bound itself, so excluding it returns the same.
