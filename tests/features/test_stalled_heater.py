@@ -210,12 +210,14 @@ async def test_given_failed_polls_when_the_entry_is_disabled_for_a_while_then_th
     assert stall_repair(hass) is None
 
 
-async def test_given_failed_polls_when_the_heater_asks_for_a_pin_then_it_counts_as_answering(
-    hass, fake_bt, freezer
+async def test_given_the_repair_when_the_heater_asks_for_a_pin_then_it_counts_as_answering(
+    hass, fake_bt, freezer, caplog
 ) -> None:
     proxy, heater = await given_a_leaked_link(hass, fake_bt)
     [entry] = hass.config_entries.async_entries(DOMAIN)
-    await when_polls_pass(hass, freezer, 4)
+    await when_polls_pass(hass, freezer, 7)
+    assert stall_repair(hass) is not None
+    caplog.set_level(logging.INFO, "custom_components.dimplex_ble")
 
     proxy.restart()
     heater.bonded.clear()
@@ -225,6 +227,10 @@ async def test_given_failed_polls_when_the_heater_asks_for_a_pin_then_it_counts_
 
     assert entry.entry_id not in hass.data[f"{DOMAIN}_failing_since"]
     assert stall_repair(hass) is None
+    assert any(
+        r.getMessage() == "Dimplex Heater AM6532 answers again; repair cleared"
+        for r in caplog.records
+    )
 
 
 async def test_given_the_repair_when_the_proxy_goes_offline_then_the_repair_goes(
