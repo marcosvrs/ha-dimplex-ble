@@ -16,9 +16,10 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import service
 
 from .const import DOMAIN
-from .coordinator import SCHEDULE_PROGRAMMES, DimplexConfigEntry
+from .coordinator import DimplexConfigEntry
 from .protocol import (
     SCHEDULE_PERIODS,
+    SCHEDULE_PROGRAMMES,
     SchedulePeriod,
 )
 from .schedule_keeper import day_to_json

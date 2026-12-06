@@ -28,6 +28,7 @@ from custom_components.dimplex_ble.const import (
 from custom_components.dimplex_ble.coordinator import DimplexCoordinator
 from custom_components.dimplex_ble.link import HeaterLink
 from custom_components.dimplex_ble.protocol import SOUND
+from custom_components.dimplex_ble.stall import FAILING_SINCE
 
 pytestmark = pytest.mark.usefixtures("skip_dependencies")
 
@@ -284,7 +285,7 @@ async def test_a_pin_request_without_a_stored_pin_asks_the_user(hass, fake_bt) -
     await hass.async_block_till_done(wait_background_tasks=True)
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
 
-    failing_since = hass.data.setdefault(f"{DOMAIN}_failing_since", {})
+    failing_since = hass.data.setdefault(FAILING_SINCE, {})
     failing_since[entry.entry_id] = dt_util.utcnow() - timedelta(minutes=4)
 
     fake_bt.passkey_request(proxy)

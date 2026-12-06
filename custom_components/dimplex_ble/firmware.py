@@ -13,6 +13,7 @@ import aiohttp
 from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.util.hass_dict import HassKey
 
 from . import cloud
 from .const import DOMAIN
@@ -67,10 +68,11 @@ class DimplexAccount:
         self.session.detach()
 
 
+ACCOUNT: HassKey[DimplexAccount] = HassKey(f"{DOMAIN}_account")
+
+
 def account(hass: HomeAssistant) -> DimplexAccount:
     """Return the one account object shared by all heaters."""
-    key = f"{DOMAIN}_account"
-    if key not in hass.data:
-        hass.data[key] = DimplexAccount(hass)
-    shared: DimplexAccount = hass.data[key]
+    if (shared := hass.data.get(ACCOUNT)) is None:
+        shared = hass.data[ACCOUNT] = DimplexAccount(hass)
     return shared

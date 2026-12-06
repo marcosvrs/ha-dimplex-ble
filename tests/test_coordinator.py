@@ -21,7 +21,6 @@ from test_entities import snapshot
 from custom_components.dimplex_ble import coordinator as coordinator_module
 from custom_components.dimplex_ble.const import CONF_ADDRESS, CONF_PROXY_SOURCE, DOMAIN
 from custom_components.dimplex_ble.coordinator import (
-    SCHEDULE_PROGRAMMES,
     SLOW_SETTINGS,
     DimplexCoordinator,
 )
@@ -36,6 +35,7 @@ from custom_components.dimplex_ble.protocol import (
     GDID,
     HEATING_MODE,
     ROOM_TEMPERATURE_OFFSET,
+    SCHEDULE_PROGRAMMES,
     SETBACK,
     SOUND,
     DimplexProtocolError,

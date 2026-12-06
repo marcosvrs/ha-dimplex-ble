@@ -92,6 +92,13 @@ PRESET_USER_TIMER = "user_timer"
 PRESET_FROST_PROTECT = "frost_protect"
 PRESET_BOOST = "boost"
 
+# Timer programmes and their schedule record id (ConfigR TimerModeDetails).
+SCHEDULE_PROGRAMMES: Final[dict[str, int]] = {
+    PRESET_USER_TIMER: TIMER_SUBMODE_USER_TIMER,
+    PRESET_HOME_ALL_DAY: TIMER_SUBMODE_HOME,
+    PRESET_OUT_ALL_DAY: TIMER_SUBMODE_OUT,
+}
+
 
 class DimplexProtocolError(ValueError):
     """A requested GATT value or payload is invalid."""

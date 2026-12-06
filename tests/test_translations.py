@@ -93,3 +93,11 @@ def test_flow_steps_have_texts() -> None:
 def test_texts_use_no_mac_or_signal_numbers() -> None:
     text = json.dumps(STRINGS)
     assert not re.search(r"dBm|([0-9A-F]{2}:){5}", text)
+
+
+@pytest.mark.parametrize("section", ["exceptions", "issues"])
+def test_every_exception_and_issue_text_is_used(section: str) -> None:
+    """The reverse check: a text no code raises is dead."""
+    source = "".join(path.read_text() for path in ROOT.glob("*.py"))
+    unused = [key for key in STRINGS[section] if f'"{key}"' not in source]
+    assert unused == []

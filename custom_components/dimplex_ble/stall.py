@@ -24,6 +24,7 @@ from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
 from . import responder
 from .const import DOMAIN
@@ -39,10 +40,12 @@ def stall_issue_id(entry_id: str) -> str:
     return f"heater_stalled_{entry_id}"
 
 
+# Entry id -> when its polls started failing; outlives setup retries.
+FAILING_SINCE: HassKey[dict[str, datetime]] = HassKey(f"{DOMAIN}_failing_since")
+
+
 def _failing_since(hass: HomeAssistant) -> dict[str, datetime]:
-    """Entry id -> when its polls started failing; outlives setup retries."""
-    since: dict[str, datetime] = hass.data.setdefault(f"{DOMAIN}_failing_since", {})
-    return since
+    return hass.data.setdefault(FAILING_SINCE, {})
 
 
 @callback

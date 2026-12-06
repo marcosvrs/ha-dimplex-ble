@@ -22,6 +22,7 @@ from habluetooth import BaseHaScanner
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
 from . import ota, responder
 from .const import DOMAIN, PROXY_LINKS
@@ -89,12 +90,14 @@ class GattServiceInfo(TypedDict):
     characteristics: list[GattCharacteristicInfo]
 
 
+# Shared by every HeaterLink, config-flow links included.
+SECURITY_LOCKS: HassKey[dict[str, asyncio.Lock]] = HassKey(f"{DOMAIN}_security_locks")
+LINK_DOWN_TIMES: HassKey[dict[str, float]] = HassKey(f"{DOMAIN}_link_down")
+
+
 def _security_lock(hass: HomeAssistant, source: str) -> asyncio.Lock:
     """Serialize SMP per proxy: the ESP serializes connects, not pairing."""
-    locks: dict[str, asyncio.Lock] = hass.data.setdefault(DOMAIN, {}).setdefault(
-        "security_locks", {}
-    )
-    return locks.setdefault(source, asyncio.Lock())
+    return hass.data.setdefault(SECURITY_LOCKS, {}).setdefault(source, asyncio.Lock())
 
 
 class _ProxyLinks:
@@ -158,10 +161,11 @@ class _ProxyLinks:
             waiter.set_result(None)
 
 
+PROXY_LINK_LEASES: HassKey[dict[str, _ProxyLinks]] = HassKey(f"{DOMAIN}_proxy_links")
+
+
 def _proxy_links(hass: HomeAssistant, source: str) -> _ProxyLinks:
-    leases: dict[str, _ProxyLinks] = hass.data.setdefault(DOMAIN, {}).setdefault(
-        "proxy_links", {}
-    )
+    leases = hass.data.setdefault(PROXY_LINK_LEASES, {})
     return leases.setdefault(source, _ProxyLinks(hass, source))
 
 
@@ -172,10 +176,7 @@ async def _sleep(seconds: float) -> None:
 
 def _link_down_times(hass: HomeAssistant) -> dict[str, float]:
     """Monotonic time of each heater's last link-down, shared by all HeaterLinks."""
-    times: dict[str, float] = hass.data.setdefault(DOMAIN, {}).setdefault(
-        "link_down", {}
-    )
-    return times
+    return hass.data.setdefault(LINK_DOWN_TIMES, {})
 
 
 async def _await_to_end(task: asyncio.Task[Any]) -> None:

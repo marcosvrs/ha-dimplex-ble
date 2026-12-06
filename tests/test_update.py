@@ -22,7 +22,7 @@ from custom_components.dimplex_ble.const import (
     CONF_SYNC_CLOCK,
     DOMAIN,
 )
-from custom_components.dimplex_ble.firmware import account
+from custom_components.dimplex_ble.firmware import ACCOUNT, account
 from custom_components.dimplex_ble.protocol import GDID, PRODUCT_CODE, UI_VERSION
 from custom_components.dimplex_ble.settings import CONF_REFRESH_TOKEN
 
@@ -183,7 +183,7 @@ async def test_the_account_is_kept_once_under_the_integration(hass) -> None:
     shared = account(hass)
 
     assert account(hass) is shared
-    assert hass.data[f"{DOMAIN}_account"] is shared
+    assert hass.data[ACCOUNT] is shared
     # B2C's cookies are sent by hand: the session must not keep any.
     assert isinstance(shared.session.cookie_jar, aiohttp.DummyCookieJar)
 
