@@ -60,10 +60,13 @@ def async_poll_failed(
     """
     since = _failing_since(hass)
     if not (
-        responder.is_available(hass, source) and responder.has_responder(hass, source)
+        responder.is_available(hass, source)
+        and responder.has_responder(hass, source)
+        and bluetooth.async_scanner_by_source(hass, source) is not None
     ):
-        # A proxy problem Home Assistant already reports (proxy unavailable, or
-        # the responder missing): the repair's advice would be wrong.
+        # A proxy problem, not the heater: proxy unavailable, the responder
+        # missing (reported on the heater), or its Bluetooth scanner not
+        # registered yet. The repair's advice would be wrong.
         async_forget(hass, entry_id)
         return
     now = dt_util.utcnow()

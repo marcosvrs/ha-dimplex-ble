@@ -283,3 +283,15 @@ async def test_given_a_proxy_without_the_responder_when_polls_fail_then_no_repai
     await when_polls_pass(hass, freezer, 10)
 
     assert stall_repair(hass) is None
+
+
+async def test_given_a_proxy_whose_scanner_is_not_registered_when_polls_fail_then_no_repair(
+    hass, fake_bt, freezer
+) -> None:
+    """API connected, but Home Assistant has no Bluetooth scanner for it yet."""
+    proxy, _ = await given_a_leaked_link(hass, fake_bt)
+    proxy.scanner = None
+
+    await when_polls_pass(hass, freezer, 10)
+
+    assert stall_repair(hass) is None
