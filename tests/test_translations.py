@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -95,9 +96,33 @@ def test_texts_use_no_mac_or_signal_numbers() -> None:
     assert not re.search(r"dBm|([0-9A-F]{2}:){5}", text)
 
 
+def _code_strings() -> set[str]:
+    """Every string literal in the integration's code; comments and docstrings excluded."""
+    strings: set[str] = set()
+    for path in ROOT.glob("*.py"):
+        tree = ast.parse(path.read_text())
+        docstrings = {
+            id(node.body[0].value)
+            for node in ast.walk(tree)
+            if isinstance(
+                node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+            )
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+        }
+        strings.update(
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstrings
+        )
+    return strings
+
+
 @pytest.mark.parametrize("section", ["exceptions", "issues"])
 def test_every_exception_and_issue_text_is_used(section: str) -> None:
     """The reverse check: a text no code raises is dead."""
-    source = "".join(path.read_text() for path in ROOT.glob("*.py"))
-    unused = [key for key in STRINGS[section] if f'"{key}"' not in source]
-    assert unused == []
+    strings = _code_strings()
+    assert [key for key in STRINGS[section] if key not in strings] == []

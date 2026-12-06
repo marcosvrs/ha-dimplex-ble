@@ -22,7 +22,7 @@ Tests use Home Assistant's own `pytest-homeassistant` package. Its version equal
 
 ## Quality gates
 
-CI runs on every push, pull request and merge queue entry. Run the same commands locally before every push, because CI is a confirmation step, not a debugger.
+CI runs on every pull request, merge queue entry and push to `main`. Run the same commands locally before every push, because CI is a confirmation step, not a debugger.
 
 ### What CI runs
 
