@@ -203,6 +203,10 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 self._schedules_due = False
                 self._apply_schedules(schedules)
         except HeaterAuthError as err:
+            # The heater answered (it asked for a PIN): not a stall.
+            stall.async_poll_ok(
+                self.hass, self.config_entry.entry_id, self.config_entry.title
+            )
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key=err.translation_key
             ) from err
@@ -212,6 +216,7 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 self.hass,
                 self.config_entry.entry_id,
                 self.config_entry.title,
+                self.link.address,
                 self.link.source,
             )
             if self.data is not None and self._missed_polls == 1:

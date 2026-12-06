@@ -20,7 +20,7 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ__init____mutmut_11",
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_heater__mutmut_9",
         "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_32",
-        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_43",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_31",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_update_data__mutmut_19",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_apply_settings__mutmut_1",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_apply_pending__mutmut_22",
@@ -31,8 +31,6 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_23",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_release_responder__mutmut_1",
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁnote_read__mutmut_9",
-        "custom_components.dimplex_ble.stall.xǁStallMonitorǁ__init____mutmut_18",
-        "custom_components.dimplex_ble.stall.xǁStallMonitorǁ_clear_repair__mutmut_1",
         # An initial value every path overwrites before reading it.
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_25",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_12",
@@ -41,7 +39,6 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_15",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_19",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_snapshot__mutmut_3",
-        "custom_components.dimplex_ble.stall.xǁStallMonitorǁ__init____mutmut_7",
         # HA fills a missing step_id with the running step, and a reauth form's name
         # with the entry title: the same values.
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_user__mutmut_3",
@@ -67,12 +64,13 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pairing__mutmut_2",
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pairing__mutmut_3",
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pairing__mutmut_8",
-        # Counts compared only with BUSY_CONNECTIONS (2) or <= 0, and an RSSI
-        # sentinel no reading lies next to: the comparison gives the same result.
-        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_52",
+        # Free slots are only compared with <= 0, and the RSSI fallback only
+        # orders proxies without a reading, which the signal class already
+        # sorts together: the comparison gives the same result.
         "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_66",
-        "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_94",
+        "custom_components.dimplex_ble.config_flow.xǁ_Candidateǁsort_key__mutmut_4",
         "custom_components.dimplex_ble.config_flow.xǁ_Candidateǁsort_key__mutmut_5",
+        # The fallback is the lower bound itself, so excluding it returns the same.
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_away_target__mutmut_8",
         # With PROXY_LINKS = 2 and a floor of one link, counting each other
         # device twice gives the same limit: max(1, 2 - k) == max(1, 2 - 2k).
@@ -105,7 +103,6 @@ EQUIVALENT_MUTANTS = frozenset(
         # Popping a day only after removing it, and a private hass.data key every
         # read and write share.
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁdrop__mutmut_13",
-        "custom_components.dimplex_ble.stall.x_silent_since__mutmut_2",
     }
 )
 _SURVIVED_MUTANT_PATTERN = re.compile(r"^[ \t]*(\S+): survived$", re.MULTILINE)

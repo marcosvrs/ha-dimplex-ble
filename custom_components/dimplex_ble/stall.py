@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
+from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
@@ -46,13 +47,15 @@ def _failing_since(hass: HomeAssistant) -> dict[str, datetime]:
 
 @callback
 def async_poll_failed(
-    hass: HomeAssistant, entry_id: str, name: str, source: str
+    hass: HomeAssistant, entry_id: str, name: str, address: str, source: str
 ) -> None:
     """Count a failed poll; raise the repair once the failures last long enough.
 
     While the pinned proxy's API is down, Home Assistant already shows the
     proxy as unavailable: that is a proxy problem, and the time starts again
-    once the proxy is back.
+    once the proxy is back. A heater another scanner still hears is
+    advertising, so no proxy holds a link to it: the pinned proxy cannot reach
+    it, and the repair says to move the heater instead (Codex review).
     """
     since = _failing_since(hass)
     if not responder.is_available(hass, source):
@@ -61,9 +64,16 @@ def async_poll_failed(
     now = dt_util.utcnow()
     if now - since.setdefault(entry_id, now) < STALL_AFTER:
         return
+    heard_elsewhere = any(
+        seen.scanner.source != source
+        for seen in bluetooth.async_scanner_devices_by_address(
+            hass, address, connectable=False
+        )
+    )
+    key = "heater_out_of_reach" if heard_elsewhere else "heater_stalled"
     issue_id = stall_issue_id(entry_id)
     issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
-    if issue is not None and issue.active:
+    if issue is not None and issue.active and issue.translation_key == key:
         return
     ir.async_create_issue(
         hass,
@@ -71,17 +81,19 @@ def async_poll_failed(
         issue_id,
         is_fixable=False,
         severity=ir.IssueSeverity.WARNING,
-        translation_key="heater_stalled",
+        translation_key=key,
         translation_placeholders={
             "name": name,
             "proxy": responder.proxy_name(hass, source) or source,
         },
     )
     _LOGGER.warning(
-        "Heater %s has not answered for %d minutes; restart proxy %s",
+        "%s has not answered for %d minutes; %s",
         name,
         STALL_AFTER.total_seconds() // 60,
-        source,
+        f"other proxies hear it, move it from {source}"
+        if heard_elsewhere
+        else f"restart proxy {source}",
     )
 
 
@@ -92,11 +104,15 @@ def async_poll_ok(hass: HomeAssistant, entry_id: str, name: str) -> None:
     issue_id = stall_issue_id(entry_id)
     if ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None:
         ir.async_delete_issue(hass, DOMAIN, issue_id)
-        _LOGGER.info("Heater %s answers again; repair cleared", name)
+        _LOGGER.info("%s answers again; repair cleared", name)
 
 
 @callback
 def async_forget(hass: HomeAssistant, entry_id: str) -> None:
-    """Drop the repair and the failure start of a removed entry."""
+    """Drop the repair and the failure start: the entry stops polling.
+
+    Called on unload (disabled, reloaded, removed), not between setup retries,
+    which never unload: time without polls must not count as failing.
+    """
     _failing_since(hass).pop(entry_id, None)
     ir.async_delete_issue(hass, DOMAIN, stall_issue_id(entry_id))

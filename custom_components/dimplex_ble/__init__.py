@@ -173,6 +173,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> 
         coordinator = entry.runtime_data
         await coordinator.async_shutdown()
         await coordinator.link.async_close()
+        async_forget_stall(hass, entry.entry_id)
     return unloaded
 
 

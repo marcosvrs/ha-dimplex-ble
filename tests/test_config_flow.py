@@ -628,12 +628,26 @@ async def test_equal_proxies_are_ordered_by_name(hass, fake_bt) -> None:
     hass.config_entries.flow.async_abort(result["flow_id"])
 
 
+@pytest.mark.parametrize(("bedroom_links", "first"), [(1, "Bedroom"), (2, "Hall")])
 async def test_heaters_pinned_to_a_proxy_count_as_its_connections(
-    hass, fake_bt
+    hass, fake_bt, bedroom_links, first
 ) -> None:
-    """A pinned heater connects on every poll, connected right now or not."""
+    """A pinned heater connects on every poll, connected right now or not.
+
+    Hall has 2 enabled heater entries; disabled entries, entries of other
+    integrations and ignored discoveries don't count. With equal counts the
+    stronger signal wins.
+    """
     pinned = fake_bt.add(named("AA:00:00:00:00:01", "Hall", rssi=-40))
-    other = fake_bt.add(named("AA:00:00:00:00:02", "Bedroom", rssi=-70))
+    fake_bt.add(
+        named(
+            "AA:00:00:00:00:02",
+            "Bedroom",
+            rssi=-70,
+            free=3 - bedroom_links,
+            allocated=[f"11:22:33:44:55:0{n}" for n in range(bedroom_links)],
+        )
+    )
     for index, disabled in enumerate((None, None, ConfigEntryDisabler.USER)):
         MockConfigEntry(
             domain=DOMAIN,
@@ -644,15 +658,61 @@ async def test_heaters_pinned_to_a_proxy_count_as_its_connections(
             },
             disabled_by=disabled,
         ).add_to_hass(hass)
+    for index in range(2):
+        MockConfigEntry(
+            domain="other",
+            unique_id=f"o{index}",
+            data={CONF_PROXY_SOURCE: pinned.source},
+        ).add_to_hass(hass)
     MockConfigEntry(domain=DOMAIN, source="ignore", unique_id="x").add_to_hass(hass)
 
     result = await proxy_form(hass)
 
-    assert offered(result) == [
-        (other.source, "Bedroom · Recommended"),
-        (pinned.source, "Hall"),
-    ]
+    assert offered(result)[0][1] == f"{first} · Recommended"
     assert result["errors"] == {}
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+async def test_without_slot_reports_a_proxy_with_no_heaters_comes_first(
+    hass, fake_bt
+) -> None:
+    """Slots unknown on both: one pinned heater outweighs a stronger signal."""
+    hall = fake_bt.add(named("AA:00:00:00:00:01", "Hall", rssi=-40, free=None))
+    fake_bt.add(named("AA:00:00:00:00:02", "Bedroom", rssi=-70, free=None))
+    MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="aa:bb:cc:dd:ee:01",
+        data={CONF_ADDRESS: "AA:BB:CC:DD:EE:01", CONF_PROXY_SOURCE: hall.source},
+    ).add_to_hass(hass)
+
+    result = await proxy_form(hass)
+
+    assert [label for _, label in offered(result)] == ["Bedroom · Recommended", "Hall"]
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+async def test_the_heaters_own_link_is_not_another_connection(hass, fake_bt) -> None:
+    """A link to this heater the proxy still reports (just released) is not a load."""
+    hall = fake_bt.add(
+        named("AA:00:00:00:00:01", "Hall", rssi=-40, free=0, allocated=[ADDRESS] * 3)
+    )
+    fake_bt.add(
+        named("AA:00:00:00:00:02", "Bedroom", rssi=-70, free=2, allocated=["1"])
+    )
+
+    result = await proxy_form(hass)
+
+    assert offered(result)[0] == (hall.source, "Hall · Recommended")
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+async def test_equal_proxies_are_ordered_by_signal_then_name(hass, fake_bt) -> None:
+    fake_bt.add(named("AA:00:00:00:00:01", "Alpha", rssi=-70))
+    fake_bt.add(named("AA:00:00:00:00:02", "Bravo", rssi=-60))
+
+    result = await proxy_form(hass)
+
+    assert [label for _, label in offered(result)] == ["Bravo · Recommended", "Alpha"]
     hass.config_entries.flow.async_abort(result["flow_id"])
 
 

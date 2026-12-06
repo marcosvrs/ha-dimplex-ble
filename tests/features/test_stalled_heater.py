@@ -13,7 +13,7 @@ import logging
 
 import pytest
 from fakes.heater import ADDRESS, FakeHeater
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.helpers import issue_registry as ir
 from steps import given_paired_heater, given_proxy, when_time_passes
 
@@ -84,7 +84,10 @@ async def test_given_the_repair_when_the_proxy_restarts_then_the_next_poll_remov
     await when_polls_pass(hass, freezer, 1)
 
     assert stall_repair(hass) is None
-    assert any("answers again" in r.getMessage() for r in caplog.records)
+    assert any(
+        r.getMessage() == "Dimplex Heater AM6532 answers again; repair cleared"
+        for r in caplog.records
+    )
 
 
 async def test_given_failed_polls_when_one_poll_succeeds_then_the_5_minutes_start_again(
@@ -167,3 +170,58 @@ async def test_given_the_repair_when_the_entry_is_removed_then_the_repair_goes_t
 
     assert stall_repair(hass) is None
     assert entry.entry_id not in hass.data[f"{DOMAIN}_failing_since"]
+
+
+async def test_given_a_heater_other_proxies_hear_when_its_proxy_fails_for_5_minutes_then_the_repair_says_to_move_it(
+    hass, fake_bt, freezer
+) -> None:
+    proxy = given_proxy(fake_bt, force_disconnect=False)
+    other = given_proxy(fake_bt, "14:C1:9F:22:4C:DA")
+    heater = FakeHeater(ADDRESS)
+    await given_paired_heater(hass, fake_bt, proxy, heater)
+    other.add_heater(heater)
+    proxy.sees_heater = False  # out of the pinned proxy's range
+
+    await when_polls_pass(hass, freezer, 7)
+    repair = stall_repair(hass)
+    assert repair.translation_key == "heater_out_of_reach"
+    assert repair.translation_placeholders["proxy"] == proxy.source
+
+    other.sees_heater = False  # now no proxy hears it
+    await when_polls_pass(hass, freezer, 1)
+    assert stall_repair(hass).translation_key == "heater_stalled"
+
+
+async def test_given_failed_polls_when_the_entry_is_disabled_for_a_while_then_that_time_does_not_count(
+    hass, fake_bt, freezer
+) -> None:
+    await given_a_leaked_link(hass, fake_bt)
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    await when_polls_pass(hass, freezer, 4)
+
+    await hass.config_entries.async_set_disabled_by(
+        entry.entry_id, ConfigEntryDisabler.USER
+    )
+    await when_polls_pass(hass, freezer, 10)
+    await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    await when_polls_pass(hass, freezer, 2)
+
+    assert stall_repair(hass) is None
+
+
+async def test_given_failed_polls_when_the_heater_asks_for_a_pin_then_it_counts_as_answering(
+    hass, fake_bt, freezer
+) -> None:
+    proxy, heater = await given_a_leaked_link(hass, fake_bt)
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    await when_polls_pass(hass, freezer, 4)
+
+    proxy.restart()
+    heater.bonded.clear()
+    proxy.bonds.discard(heater.address)
+    heater.pin = "000001"  # the stored PIN no longer works
+    await when_polls_pass(hass, freezer, 1)
+
+    assert entry.entry_id not in hass.data[f"{DOMAIN}_failing_since"]
+    assert stall_repair(hass) is None
