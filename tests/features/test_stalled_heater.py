@@ -285,12 +285,16 @@ async def test_given_a_proxy_without_the_responder_when_polls_fail_then_no_repai
     assert stall_repair(hass) is None
 
 
-async def test_given_a_proxy_whose_scanner_is_not_registered_when_polls_fail_then_no_repair(
-    hass, fake_bt, freezer
+@pytest.mark.parametrize("missing", ["scanner", "connector"])
+async def test_given_a_proxy_whose_scanner_cannot_connect_when_polls_fail_then_no_repair(
+    hass, fake_bt, freezer, missing
 ) -> None:
-    """API connected, but Home Assistant has no Bluetooth scanner for it yet."""
+    """API connected, but Home Assistant has no scanner that can connect yet."""
     proxy, _ = await given_a_leaked_link(hass, fake_bt)
-    proxy.scanner = None
+    if missing == "scanner":
+        proxy.scanner = None
+    else:
+        proxy.scanner.connector = None
 
     await when_polls_pass(hass, freezer, 10)
 

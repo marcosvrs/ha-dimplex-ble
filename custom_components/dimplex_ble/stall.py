@@ -59,14 +59,16 @@ def async_poll_failed(
     offer one of those proxies (Codex review).
     """
     since = _failing_since(hass)
+    scanner = bluetooth.async_scanner_by_source(hass, source)
     if not (
         responder.is_available(hass, source)
         and responder.has_responder(hass, source)
-        and bluetooth.async_scanner_by_source(hass, source) is not None
+        and scanner is not None
+        and scanner.connector is not None
     ):
         # A proxy problem, not the heater: proxy unavailable, the responder
-        # missing (reported on the heater), or its Bluetooth scanner not
-        # registered yet. The repair's advice would be wrong.
+        # missing (reported on the heater), or no scanner that can connect
+        # (as HeaterLink.route requires). The repair's advice would be wrong.
         async_forget(hass, entry_id)
         return
     now = dt_util.utcnow()
