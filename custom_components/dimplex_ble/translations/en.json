@@ -122,7 +122,7 @@
       "pairing_failed": "Pairing failed. Submit the PIN again.",
       "cannot_connect": "Couldn't reach Dimplex. Try again later.",
       "pairing_not_started": "Pairing didn't start. Submit to try again.",
-      "proxies_full": "Every proxy is full: pairing will probably fail.",
+      "proxies_full": "Every proxy is busy: pairing may wait, or fail if other Bluetooth devices hold their connections.",
       "invalid_auth": "Dimplex did not accept the email or password.",
       "incomplete_sign_in": "Enter both the email and the password, or neither."
     }
