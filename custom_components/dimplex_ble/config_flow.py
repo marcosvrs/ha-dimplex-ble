@@ -122,13 +122,17 @@ class _Candidate:
             return 1
         return 2 if self.full else 0
 
-    def sort_key(self) -> tuple[int, bool, int, int, int, str, str]:
-        """Free slot, current proxy, good signal, fewer heaters, stronger signal."""
+    def sort_key(self) -> tuple[int, int, bool, int, int, str, str]:
+        """Free slot, good signal, current proxy, fewer heaters, stronger signal.
+
+        Signal before the current proxy: Reconfigure must not preselect a weak
+        proxy the heater may be leaving because of it (Codex review).
+        """
         rssi = -1000 if self.rssi is None else self.rssi
         return (
             self.tier,
-            not self.current,
             self.signal,
+            not self.current,
             self.connections,
             -rssi,
             self.name,

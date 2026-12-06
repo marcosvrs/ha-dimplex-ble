@@ -1682,6 +1682,30 @@ async def test_one_heater_pinned_to_a_proxy_leaves_it_recommended(
     hass.config_entries.flow.async_abort(result["flow_id"])
 
 
+@pytest.mark.parametrize(
+    ("current_rssi", "expected"),
+    [
+        # A weak current proxy is not preselected over one that hears it well.
+        (-90, [("Bedroom", "Recommended"), ("Hall", "⚠ weak signal")]),
+        # With a good signal on both, the current proxy keeps the heater.
+        (-80, [("Hall", "current"), ("Bedroom", None)]),
+    ],
+)
+async def test_reconfigure_prefers_a_good_signal_over_the_current_proxy(
+    hass, fake_bt, current_rssi, expected
+) -> None:
+    fake_bt.add(named(PROXY, "Hall", rssi=current_rssi))
+    fake_bt.add(named(OTHER, "Bedroom", rssi=-50))
+    entry = make_entry(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+
+    assert [label for _, label in offered(result)] == [
+        name if tag is None else f"{name} · {tag}" for name, tag in expected
+    ]
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
 async def test_reconfigure_does_not_count_the_heater_against_its_own_proxy(
     hass, fake_bt
 ) -> None:

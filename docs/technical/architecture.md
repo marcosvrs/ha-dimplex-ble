@@ -257,8 +257,8 @@ The bond belongs to one proxy, so each heater stays pinned to the proxy chosen a
 `_survey_proxies` in [`config_flow.py`](../../custom_components/dimplex_ble/config_flow.py) lists every proxy that hears the heater. A proxy is selectable only when it exposes both responder actions and its API is connected. Other proxies appear in a "Not shown" note. The survey ranks selectable proxies by `_Candidate.sort_key`:
 
 1. **Slots**: a free slot, then slot information unknown, then no free slot
-2. **The current proxy** (reconfiguration), which already holds the bond
-3. **Signal**: good, then weak (below −85 dBm), then no reading (ESPHome reports 0 or −127 dBm)
+2. **Signal**: good, then weak (below −85 dBm), then no reading (ESPHome reports 0 or −127 dBm)
+3. **The current proxy** (reconfiguration), which already holds the bond. It comes after signal, so a weak current proxy is not preselected when another hears the heater well
 4. **Fewer connections**: the larger of the live allocations and the number of other heater entries pinned to that proxy
 5. **Stronger signal**, then the name
 
