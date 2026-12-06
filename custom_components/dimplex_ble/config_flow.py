@@ -69,8 +69,9 @@ ADVERTISEMENT_WAIT = 30
 DISCOVERY_WINDOW = 5
 
 
-# Below this signal the benchmark saw lost pairings and failed connects on a
-# classic ESP32 (proxy-capacity-benchmark.md, 2026-12-05: -86 to -95 dBm).
+# Below this signal links drop, as reported by prior art with an ESP32-S3
+# (dimplex-ble-hardware-research.md: "worse than -85 dBm drops"); not measured
+# here.
 # The number of heaters is no limit: the link lease keeps each proxy at two
 # links and queues the rest.
 WEAK_SIGNAL_DBM = -85

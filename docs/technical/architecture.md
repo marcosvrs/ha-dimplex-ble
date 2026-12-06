@@ -262,7 +262,7 @@ The bond belongs to one proxy, so each heater stays pinned to the proxy chosen a
 4. **Fewer connections**: the larger of the live allocations and the number of other heater entries pinned to that proxy
 5. **Stronger signal**, then the name
 
-The number of heaters is no limit: the [link lease](#link-lease-per-proxy) keeps each proxy at two links and queues the rest. The −85 dBm line comes from the capacity benchmark, where a classic ESP32 lost pairings and connects at −86 to −95 dBm ([benchmark](research/proxy-capacity-benchmark.md)). The first option carries the "Recommended" label. Each option shows at most one tag, by priority: "⚠ full", "⚠ weak signal", "current", "Recommended". When every proxy is full, the form shows a warning but still lets the user choose: if the heaters' own links fill the proxy, pairing waits in the lease's line; if other Bluetooth devices hold the slots, the lease still allows one link and the connect can fail.
+The number of heaters is no limit: the [link lease](#link-lease-per-proxy) keeps each proxy at two links and queues the rest. The −85 dBm line comes from prior art, which reports that links worse than −85 dBm drop ([hardware research](research/dimplex-ble-hardware-research.md)); this project has not measured it. The first option carries the "Recommended" label. Each option shows at most one tag, by priority: "⚠ full", "⚠ weak signal", "current", "Recommended". When every proxy is full, the form shows a warning but still lets the user choose: if the heaters' own links fill the proxy, pairing waits in the lease's line; if other Bluetooth devices hold the slots, the lease still allows one link and the connect can fail.
 
 ### Repairs release the link first
 

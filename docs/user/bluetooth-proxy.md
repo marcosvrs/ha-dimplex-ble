@@ -33,9 +33,9 @@ The setup dialog lists every proxy that hears the heater and runs the PIN respon
 
 | Tag | Meaning |
 | --- | --- |
-| **Recommended** | The first in the list. Proxies are ordered by: a free connection; then a good signal; then the heater's current proxy; then fewer heaters and open connections; then the strongest signal. |
+| **Recommended** | The first in the list. Proxies are ordered by: a free connection, then proxies that don't report their connections, then full ones; then a good signal; then the heater's current proxy; then fewer heaters and open connections; then the strongest signal. |
 | **current** | The proxy the heater uses now. Keeping it needs no PIN. |
-| **⚠ weak signal** | The proxy hears the heater below −85 dBm. Connections and pairing failed at that level in tests, so prefer a nearer proxy. |
+| **⚠ weak signal** | The proxy hears the heater below −85 dBm, where Bluetooth links tend to drop. Prefer a nearer proxy. |
 | **⚠ full** | No free connection right now. Pairing may wait for one, or fail if other Bluetooth devices hold the connections. |
 
 Proxies that hear the heater but can't be used are listed under **Not shown**: they lack the PIN responder or are offline.

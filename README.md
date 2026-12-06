@@ -57,7 +57,7 @@ A proxy in the list may carry one tag:
 | --- | --- |
 | **Recommended** | The best proxy for this heater |
 | **current** | The proxy the heater uses now (when you reconfigure) |
-| **⚠ weak signal** | The proxy hears the heater only weakly (below −85 dBm), so connections may fail. Prefer a nearer proxy |
+| **⚠ weak signal** | The proxy hears the heater only weakly (below −85 dBm), where Bluetooth links tend to drop. Prefer a nearer proxy |
 | **⚠ full** | The proxy has no free connection right now. Pairing may wait, or fail if other Bluetooth devices hold the connections |
 
 To move a heater to another proxy, select **Reconfigure** on its entry. Type the PIN if the heater asks for it; a proxy already paired with the heater doesn't need it. The pairing belongs to the proxy, not to Home Assistant.
