@@ -19,6 +19,7 @@ from steps import given_paired_heater, given_proxy, when_time_passes
 
 from custom_components.dimplex_ble import async_remove_entry
 from custom_components.dimplex_ble.const import DOMAIN
+from custom_components.dimplex_ble.stall import FAILING_SINCE
 
 pytestmark = pytest.mark.usefixtures("skip_dependencies")
 
@@ -169,7 +170,7 @@ async def test_given_the_repair_when_the_entry_is_removed_then_the_repair_goes_t
     await async_remove_entry(hass, entry)
 
     assert stall_repair(hass) is None
-    assert entry.entry_id not in hass.data[f"{DOMAIN}_failing_since"]
+    assert entry.entry_id not in hass.data[FAILING_SINCE]
 
 
 async def test_given_a_heater_other_proxies_hear_when_its_proxy_fails_for_5_minutes_then_the_repair_says_to_move_it(
@@ -225,7 +226,7 @@ async def test_given_the_repair_when_the_heater_asks_for_a_pin_then_it_counts_as
     heater.pin = "000001"  # the stored PIN no longer works
     await when_polls_pass(hass, freezer, 1)
 
-    assert entry.entry_id not in hass.data[f"{DOMAIN}_failing_since"]
+    assert entry.entry_id not in hass.data[FAILING_SINCE]
     assert stall_repair(hass) is None
     assert any(
         r.getMessage() == "Dimplex Heater AM6532 answers again; repair cleared"

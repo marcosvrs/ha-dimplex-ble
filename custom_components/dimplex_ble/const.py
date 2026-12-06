@@ -24,7 +24,7 @@ DEFAULT_BOOST_MINUTES = 60
 PASSKEY_REQUEST_EVENT = "esphome.dimplex_passkey_request"
 
 # Every update connects, reads and disconnects, like the Dimplex app: the heaters
-# are not made for long-held Bluetooth links (README, Reliability first).
+# are not made for long-held Bluetooth links (README, How often it updates).
 UPDATE_INTERVAL = timedelta(seconds=60)
 # Slow settings (Sound, Setback, offset) change only when someone changes them.
 SETTINGS_UPDATE_INTERVAL = timedelta(minutes=5)

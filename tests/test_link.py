@@ -21,7 +21,6 @@ from conftest import (
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.dimplex_ble import link as link_module
-from custom_components.dimplex_ble.const import DOMAIN
 from custom_components.dimplex_ble.errors import (
     CREDENTIAL_REJECTED_CODES,
     CharacteristicError,
@@ -31,7 +30,13 @@ from custom_components.dimplex_ble.errors import (
     pair_error_code,
     to_homeassistant_error,
 )
-from custom_components.dimplex_ble.link import CONNECT_TIMEOUT, HeaterLink
+from custom_components.dimplex_ble.link import (
+    CONNECT_TIMEOUT,
+    LINK_DOWN_TIMES,
+    PROXY_LINK_LEASES,
+    SECURITY_LOCKS,
+    HeaterLink,
+)
 from custom_components.dimplex_ble.protocol import (
     ROOM_TEMPERATURE,
     TRAC,
@@ -707,10 +712,9 @@ async def test_link_state_lives_under_the_integration_data(hass, fake_bt) -> Non
 
     await make_link(hass).async_snapshot()
 
-    data = hass.data[DOMAIN]
-    assert list(data["security_locks"]) == [PROXY]
-    assert list(data["link_down"]) == [ADDRESS]
-    assert list(data["proxy_links"]) == [PROXY]
+    assert list(hass.data[SECURITY_LOCKS]) == [PROXY]
+    assert list(hass.data[LINK_DOWN_TIMES]) == [ADDRESS]
+    assert list(hass.data[PROXY_LINK_LEASES]) == [PROXY]
 
 
 def test_each_proxy_has_its_own_security_lock(hass) -> None:
@@ -718,14 +722,14 @@ def test_each_proxy_has_its_own_security_lock(hass) -> None:
 
     assert link_module._security_lock(hass, PROXY) is lock
     assert link_module._security_lock(hass, "AA:AA:AA:AA:AA:AA") is not lock
-    assert hass.data[DOMAIN]["security_locks"][PROXY] is lock
+    assert hass.data[SECURITY_LOCKS][PROXY] is lock
 
 
 def test_link_down_times_start_empty(hass) -> None:
     times = link_module._link_down_times(hass)
 
     assert times == {}
-    assert hass.data[DOMAIN]["link_down"] is times
+    assert hass.data[LINK_DOWN_TIMES] is times
 
 
 async def test_heaters_on_different_proxies_pair_at_the_same_time(
@@ -756,7 +760,7 @@ async def test_a_held_link_lost_by_the_heater_is_dropped_and_noted(
     proxy.clients[-1].disconnected_callback()
 
     assert not link.connected
-    assert ADDRESS in hass.data[DOMAIN]["link_down"]
+    assert ADDRESS in hass.data[LINK_DOWN_TIMES]
 
 
 async def test_connect_pair_responder_and_disconnect_tasks_are_named_after_the_heater(

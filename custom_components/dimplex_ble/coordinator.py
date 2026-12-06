@@ -44,11 +44,10 @@ from .protocol import (
     GDID,
     HEATING_MODE,
     PRESET_AWAY,
-    PRESET_HOME_ALL_DAY,
     PRESET_MANUAL,
-    PRESET_OUT_ALL_DAY,
     PRESET_USER_TIMER,
     ROOM_TEMPERATURE_OFFSET,
+    SCHEDULE_PROGRAMMES,
     SETBACK,
     SETBACK_TEMPERATURE_MAX_C,
     SETBACK_TEMPERATURE_MIN_C,
@@ -56,9 +55,6 @@ from .protocol import (
     SOUND,
     TEMPERATURE_OFFSET_LIMIT_C,
     TIMER_MODE_KEYS,
-    TIMER_SUBMODE_HOME,
-    TIMER_SUBMODE_OUT,
-    TIMER_SUBMODE_USER_TIMER,
     DimplexProtocolError,
     GattAddress,
     HeaterSnapshot,
@@ -88,13 +84,6 @@ _LOGGER = logging.getLogger(__name__)
 BOOST_END_SETTLE_S = 1.5
 
 type DimplexConfigEntry = ConfigEntry[DimplexCoordinator]
-
-# Timer programmes and their schedule record id (ConfigR TimerModeDetails).
-SCHEDULE_PROGRAMMES: dict[str, int] = {
-    PRESET_USER_TIMER: TIMER_SUBMODE_USER_TIMER,
-    PRESET_HOME_ALL_DAY: TIMER_SUBMODE_HOME,
-    PRESET_OUT_ALL_DAY: TIMER_SUBMODE_OUT,
-}
 
 # Settings that only change when someone changes them: read on the slow
 # schedule, each with the decoder that accepts its value.

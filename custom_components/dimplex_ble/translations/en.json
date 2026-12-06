@@ -409,9 +409,6 @@
     "boost_unavailable": {
       "message": "This heater has no valid Boost temperature."
     },
-    "mode_changed": {
-      "message": "The heater changed mode meanwhile. Try again."
-    },
     "setting_not_kept": {
       "message": "The heater didn't keep the new value."
     },

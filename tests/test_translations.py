@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -93,3 +94,40 @@ def test_flow_steps_have_texts() -> None:
 def test_texts_use_no_mac_or_signal_numbers() -> None:
     text = json.dumps(STRINGS)
     assert not re.search(r"dBm|([0-9A-F]{2}:){5}", text)
+
+
+def _code_strings() -> set[str]:
+    """Every string literal in the integration's code; comments and docstrings excluded."""
+    strings: set[str] = set()
+    for path in ROOT.glob("*.py"):
+        tree = ast.parse(path.read_text())
+        docstrings = {
+            id(node.body[0].value)
+            for node in ast.walk(tree)
+            if isinstance(
+                node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+            )
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+        }
+        strings.update(
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstrings
+        )
+    return strings
+
+
+@pytest.mark.parametrize("section", ["exceptions", "issues"])
+def test_every_exception_and_issue_text_is_used(section: str) -> None:
+    """The reverse check: a text no code mentions is dead.
+
+    It looks for the key as a string literal, so it catches a key nothing
+    names, not one named only for another purpose. Keys chosen through a
+    variable (stall.py) are why it does not look at translation_key= alone.
+    """
+    strings = _code_strings()
+    assert [key for key in STRINGS[section] if key not in strings] == []

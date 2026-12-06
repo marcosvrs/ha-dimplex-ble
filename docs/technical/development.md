@@ -22,13 +22,14 @@ Tests use Home Assistant's own `pytest-homeassistant` package. Its version equal
 
 ## Quality gates
 
-CI runs three jobs on every push, pull request and merge queue entry. Run the same commands locally before every push, because CI is a confirmation step, not a debugger.
+CI runs on every pull request, merge queue entry and push to `main`. Run the same commands locally before every push, because CI is a confirmation step, not a debugger.
 
 ### What CI runs
 
-The workflows in `.github/workflows/` define three jobs:
+The workflows in `.github/workflows/` define these jobs:
 
 - **Tests, strict typing, and lint** (`ci.yml`): installs `.venv` as above, runs `ruff format --check custom_components/dimplex_ble`, then runs `bash scripts/run_quality_gates.sh`
+- **Mutation testing**, six shards, and **Mutation score** (`ci.yml`): see [Shards in CI](#shards-in-ci)
 - **Home Assistant manifest validation** (`ci.yml`): runs the hassfest action against the repository
 - **HACS integration validation** (`validate.yml`): runs the Home Assistant Community Store (HACS) action, also once a day on a schedule
 
@@ -92,32 +93,47 @@ All tests live in `tests/` and run against fakes of the ESPHome proxy, never aga
 
 ### Test files
 
-Each file covers one area:
+Each file covers one area. Behaviour scenarios come first: they drive Home Assistant's entities, services and repairs against the stateful fakes, and are the place for new tests.
 
-- **`test_boost.py`**: Boost start, end and interaction with Away, against a fake heater that behaves like the hardware
+- **`features/test_climate.py`**: the thermostat: its state, target temperature, Auto, the Frost protect, Boost and Away presets, and the room temperature
+- **`features/test_heater_settings.py`**: the Sound switch and Boost temperature, setup with a PIN, a rejected write and a lost link
+- **`features/test_shared_proxy.py`**: several heaters on one proxy: bonds kept when they poll at once, the link lease with other devices connected, a refused connect and a dropped link
+- **`features/test_stalled_heater.py`**: the stopped-responding and out-of-reach repairs
+- **`fakes/test_fake_heater.py`**: the fakes themselves keep the heater's documented contract (wire bytes, links and bonds)
+
+Older tests cover one module or rule each, many of them on internals:
+
+- **`test_boost.py`**: Boost start, end and interaction with Away
 - **`test_clock.py`**: clock check and clock sync once per connection
 - **`test_cloud.py`**: the Dimplex cloud client against a mocked web session
 - **`test_config_flow.py`**: commissioning, reauthentication, reconfiguration and the proxy survey
 - **`test_connection_mode.py`**: the per-poll connection model
+- **`test_coordinator.py`**: polling, error translation and write rules on a fake link
 - **`test_datetime.py`**: the Away return time entity
 - **`test_discovery.py`**: advertisement name matching
 - **`test_energy.py`**: estimated energy integration
 - **`test_entities.py`**: entity values, availability and writes
+- **`test_errors.py`**: native BLE errors translated into the integration's errors
+- **`test_fast_poll.py`**: grouped reads and the fast connection parameters once per link
 - **`test_link.py`**: contract tests for `HeaterLink`: call order, errors, cancellation
+- **`test_link_lease.py`**: the per-proxy link lease
+- **`test_link_logs.py`**: the tagged debug lines used to diagnose pairing on hardware
 - **`test_link_settle.py`**: the 10 second settle time
 - **`test_number.py`**: temperature numbers and the offset
+- **`test_optimistic.py`**: a change shows at once, and a failed write shows the heater's value
 - **`test_ota.py`** and **`test_ota_link.py`**: image checks, frames and the update over the fake link
-- **`test_protocol.py`**: byte encoding and decoding
+- **`test_protocol.py`** and **`test_protocol_validation.py`**: byte encoding and decoding, and the limits the encoders enforce
+- **`test_responder.py`**: the PIN responder actions, looked up by scanner source
 - **`test_runtime.py`**: entry lifecycle, coordinator, diagnostics, actions and the dashboard category rule
-- **`test_schedule.py`**: schedule reads, saves, the backup and the pending queue
+- **`test_schedule.py`** and **`test_schedule_keeper.py`**: schedule reads, saves, the backup and the pending queue, and their storage
 - **`test_switch.py`**: switches, including Setback and Advance
-- **`test_translations.py`**: every key the code produces has a text and an icon
+- **`test_target_temperature.py`**: the temperature a heater heats towards, Auto included
+- **`test_translations.py`**: every key the code produces has a text and an icon, and every exception and repair text is used
 - **`test_update.py`**: the update entity, the sign-in fields and the shared account
-- **`features/test_stalled_heater.py`**: the stopped-responding repair, as given/when/then scenarios against the stateful heater and proxy fakes (steps in `tests/steps.py`)
 
 ### The fake proxy and client
 
-[`tests/conftest.py`](../../tests/conftest.py) replaces Home Assistant's Bluetooth functions and the ESPHome entry lookup with fakes. Its classes model each seam the integration touches:
+The fakes live in [`tests/fakes/`](../../tests/fakes/): `heater.py` models one heater's GATT contract, pairing and bonds; `proxy.py` the proxy, its scanner, clients and Home Assistant's Bluetooth functions; `gatt.py` bleak's characteristics and the default values. [`tests/conftest.py`](../../tests/conftest.py) re-exports them and provides the `fake_bt` fixture. Behaviour scenarios reach Home Assistant through the given/when/then steps in [`tests/steps.py`](../../tests/steps.py), and set or read the fakes' state directly, for example a proxy's failure settings or a heater's bonds. The classes model each seam the integration touches:
 
 - **`FakeBluetooth`** (fixture `fake_bt`): patches scanner lookup, device lookup, advertisement callbacks and the loaded ESPHome entries; `add()` adds a proxy, `advertise()` plays one advertisement and `passkey_request()` fires the firmware's event
 - **`FakeProxy`**: one proxy with its runtime data, scanner, application programming interface (API) client and heater state; attributes such as `connect_error`, `pair_errors`, `read_error`, `pair_gate` and `sees_heater` inject failures and delays
@@ -145,11 +161,12 @@ This shortened test from `tests/test_link.py` proves that the responder is armed
 
 ### Autouse fixtures and helpers
 
-Three fixtures apply to every test, and three helpers build common inputs:
+Four fixtures apply to every test, and three helpers build common inputs:
 
 - **`no_heater_settle`**: sets the settle time to 0; `test_link_settle.py` turns it back on
 - **`esphome_connection_logger_at_info`**: keeps the `aioesphomeapi.connection` logger at INFO, as hosts should
 - **`enable_local_custom_integrations`**: lets Home Assistant load the integration from the repository
+- **`no_usb_integration`**: marks Home Assistant's usb integration as set up, so its file watcher never starts and lingers into another test
 - **`pair_failure(code)`** and **`gatt_failure(att)`**: build the exact errors bleak-esphome raises
 - **`add_settings(hass, ...)`**: adds the Dimplex entry with optional data and options
 
