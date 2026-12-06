@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from conftest import pollable
 from homeassistant.const import EntityCategory, UnitOfTemperature
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant.common import MockConfigEntry
@@ -48,6 +49,7 @@ def make_coordinator(hass, data, *, reads=(), keep=lambda payload: payload):
         async_read=async_read,
         async_read_then_write=async_read_then_write,
     )
+    pollable(link, data)
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Dimplex Heater 1",
@@ -217,16 +219,20 @@ async def test_away_without_a_valid_return_time_is_not_rewritten(hass) -> None:
 
 async def test_temperature_offset_writes_signed_tenths(hass) -> None:
     coordinator, client = make_coordinator(hass, snapshot())
+    await coordinator.async_refresh()
+    coordinator.link.polled.clear()
+    await coordinator.async_refresh()
+    assert coordinator.link.polled == [()]  # not due before the write
     coordinator.settings[OFFSET] = b"\x00"
-    coordinator._settings_due = False
     entity = DimplexTemperatureOffsetNumber(coordinator)
 
     await entity.async_set_native_value(-0.3)
 
     client.async_write_raw.assert_awaited_once_with(2, 0x1019, b"\xfd")
     assert entity.native_value == pytest.approx(-0.3)
-    assert coordinator._settings_due  # the next poll reads it back
     coordinator.async_request_refresh.assert_not_awaited()
+    await coordinator.async_refresh()
+    assert OFFSET in coordinator.link.polled[-1]  # the next poll reads it back
 
 
 @pytest.mark.parametrize("value", [3.1, -3.5, 0.25])

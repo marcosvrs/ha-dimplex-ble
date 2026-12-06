@@ -17,7 +17,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
-from test_connection_mode import advance, kinds, make_entry, setup
+from test_connection_mode import SOUND_READ, advance, kinds, make_entry, setup
 
 from custom_components.dimplex_ble.const import (
     DOMAIN,
@@ -181,7 +181,12 @@ async def test_a_failed_schedule_read_keeps_the_last_schedules(hass, fake_bt) ->
     await coordinator.async_refresh()
 
     assert coordinator.timers.weeks is before
-    assert coordinator.timers._due  # read again by a later poll
+
+    # The next poll reads every programme again.
+    proxy.read_error = None
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    assert len(schedule_writes(proxy)) == 21
 
 
 async def test_per_poll_reads_schedules_inside_the_poll_connection(
@@ -720,53 +725,47 @@ async def test_set_schedule_accepts_whole_degrees_as_floats(hass, fake_bt) -> No
 
 
 async def test_a_failed_setting_read_does_not_starve_the_schedule_read(
-    hass, fake_bt, monkeypatch
+    hass, fake_bt
 ) -> None:
     """Codex review: a slow-setting GATT error must not hide the calendars."""
-    from custom_components.dimplex_ble import link as link_module
     from custom_components.dimplex_ble.protocol import SOUND
 
-    real = link_module._read_optional
-
-    async def read(client, address):
-        if address == SOUND:
-            raise BleakError("sound characteristic errored")
-        return await real(client, address)
-
-    monkeypatch.setattr(link_module, "_read_optional", read)
     proxy = with_schedules(fake_bt.add())
+    proxy.fail_read(SOUND, BleakError("sound characteristic errored"))
 
     coordinator = await setup(hass, make_entry(hass))
 
     # The failing setting never confirms, but the schedules still loaded.
     assert len(schedule_writes(proxy)) == 21
     assert coordinator.timers.weeks["user_timer"][0] is not None
-    assert coordinator._settings_due  # Sound retried next poll
-    assert not coordinator.timers._due  # schedules are in hand
+
+    # Sound is retried by the next poll; the schedules are in hand.
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    assert proxy.events.count(SOUND_READ) == 1
+    assert schedule_writes(proxy) == []
 
 
 async def test_a_schedule_read_failure_keeps_the_poll_and_retries(
-    hass, fake_bt, monkeypatch
+    hass, fake_bt
 ) -> None:
     """The snapshot and settings succeed; only the schedule read errors."""
-    from custom_components.dimplex_ble import link as link_module
     from custom_components.dimplex_ble.protocol import SCHEDULE
 
-    real = link_module._read_optional
-
-    async def read(client, address):
-        if address == SCHEDULE:
-            raise BleakError("schedule read errored")
-        return await real(client, address)
-
-    monkeypatch.setattr(link_module, "_read_optional", read)
-    with_schedules(fake_bt.add())
+    proxy = with_schedules(fake_bt.add())
+    proxy.fail_read(SCHEDULE, BleakError("schedule read errored"))
 
     coordinator = await setup(hass, make_entry(hass))
 
     assert coordinator.last_update_success  # the poll still succeeded
     assert coordinator.timers.weeks == {}  # nothing decoded, so nothing stored
-    assert coordinator.timers._due  # retried next poll
+
+    # Retried by the next poll, which now gets every programme.
+    proxy.heal_read(SCHEDULE)
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    assert len(schedule_writes(proxy)) == 21
+    assert coordinator.timers.weeks["user_timer"][0] is not None
 
 
 async def test_a_save_refused_for_another_reason_is_not_queued(hass, fake_bt) -> None:
