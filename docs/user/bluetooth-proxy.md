@@ -46,7 +46,7 @@ A heater stays on the proxy you choose, even if another proxy is closer. To move
 
 Each proxy has 3 Bluetooth connection slots, shared with every other Bluetooth device it connects to. A heater uses a slot only while it updates or runs a command: 5 seconds per update at the median, 15 seconds at the 95th percentile (778 updates, 25 Nov 2026).
 
-An ESP32-S3 proxy can refuse a third connection that still has to discover the heater's services, as seen after Home Assistant restarts ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)), so Home Assistant opens at most 2 connections per proxy and further heaters wait their turn. There is no fixed number of heaters per proxy:
+An ESP32-S3 proxy can refuse a third connection that still has to discover the heater's services, as seen after Home Assistant restarts ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)), so this integration opens at most 2 heater connections per proxy and further heaters wait their turn. There is no fixed number of heaters per proxy:
 
 - In 4-minute benchmark runs, one ESP32-S3 proxy polled 5 heaters with no failure (4–5 Dec 2026). About 6 heaters per ESP32-S3 proxy is a planning estimate, not a measurement ([benchmark](../technical/research/proxy-capacity-benchmark.md)).
 - Longer use with that many heaters, and a Home Assistant restart with many heaters on one proxy, are untested.
