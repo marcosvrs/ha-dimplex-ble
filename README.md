@@ -51,16 +51,16 @@ The heater appears as **Dimplex Heater AMxxxx**. It stays on the proxy you chose
 
 If the proxy is already paired with the heater, setup finishes without asking for the PIN, and Home Assistant doesn't store one. That works until the heater asks for its PIN again, for example after it lost the pairing: Home Assistant then asks you to pair it again. Firmware updates also need the stored PIN.
 
-Each proxy in the list carries one tag:
+A proxy in the list may carry one tag:
 
 | Tag | Meaning |
 | --- | --- |
 | **Recommended** | The best proxy for this heater |
 | **current** | The proxy the heater uses now (when you reconfigure) |
-| **⚠ already serves 2 heaters** | Adding a third heater to this proxy is untested |
+| **⚠ already serves 2 heaters** | 2 or more heaters, or open Bluetooth connections, use this proxy. Adding a third heater to it is untested |
 | **⚠ full** | The proxy has no free connection |
 
-To move a heater to another proxy, select **Reconfigure** on its entry and type the PIN again. The pairing belongs to the proxy, not to Home Assistant.
+To move a heater to another proxy, select **Reconfigure** on its entry. Type the PIN if the heater asks for it; a proxy already paired with the heater doesn't need it. The pairing belongs to the proxy, not to Home Assistant.
 
 ## Shared settings
 
@@ -112,7 +112,7 @@ The thermostat shows the room temperature to 0.1 °C and whether the heater is h
 | Entity | What it shows |
 | --- | --- |
 | **Error** | **No error**, a fault from the Dimplex manual such as **Open window detected (50)**, or **Code N** for a code the manual doesn't list. |
-| **Estimated power** | Rated power × output, in W. The heater has no power meter. |
+| **Estimated power** | Rated power scaled by the output percentage, in W. The heater has no power meter. |
 | **Estimated energy** | Estimated power over time, in kWh, for the Energy dashboard. Time while the heater is unreachable is not counted. |
 | **Operating mode**, **Rated power**, **Controller temperature**, **Output power** | Disabled by default. |
 
@@ -137,7 +137,7 @@ The backup copy starts with the first complete read of all 7 days. After that it
 
 ## How often it updates
 
-Home Assistant connects to each heater once a minute, reads it and disconnects. Commands connect right away.
+Home Assistant connects to each heater once a minute, reads it and disconnects. Commands connect when you send them. If 2 heaters on the same proxy are connected at that moment, a command waits for one of them to finish, usually a few seconds.
 
 | What | How often |
 | --- | --- |
