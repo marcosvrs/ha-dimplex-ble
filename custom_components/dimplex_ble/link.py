@@ -53,7 +53,9 @@ from .protocol import (
     parse_snapshot,
 )
 
-CONNECT_TIMEOUT = 15.0
+# Above the proxy package's connection_timeout (15 s), so the proxy ends a
+# failed connect first and never keeps the slot of a connect given up here.
+CONNECT_TIMEOUT = 20.0
 OTA_SUBSCRIBE_WAIT_S = 2.0
 _GATT_ERRORS = (BleakError, TimeoutError, OSError)
 # Quiet time a heater needs after a link ends before it accepts a new one.
