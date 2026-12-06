@@ -98,7 +98,7 @@ Each file covers one area:
 - **`test_clock.py`**: clock check and clock sync once per connection
 - **`test_cloud.py`**: the Dimplex cloud client against a mocked web session
 - **`test_config_flow.py`**: commissioning, reauthentication, reconfiguration and the proxy survey
-- **`test_connection_mode.py`**: the stalled-heater repair and the per-poll connection model
+- **`test_connection_mode.py`**: the per-poll connection model
 - **`test_datetime.py`**: the Away return time entity
 - **`test_discovery.py`**: advertisement name matching
 - **`test_energy.py`**: estimated energy integration
@@ -113,6 +113,7 @@ Each file covers one area:
 - **`test_switch.py`**: switches, including Setback and Advance
 - **`test_translations.py`**: every key the code produces has a text and an icon
 - **`test_update.py`**: the update entity, the sign-in fields and the shared account
+- **`features/test_stalled_heater.py`**: the stopped-responding repair, as given/when/then scenarios against the stateful heater and proxy fakes (steps in `tests/steps.py`)
 
 ### The fake proxy and client
 

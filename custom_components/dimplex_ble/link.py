@@ -365,9 +365,6 @@ class HeaterLink:
         self.clock_offset_s: float | None = None
         self._clock_due = False
         self._params_due = False
-        # Called with the link's scanner when a held link drops without our
-        # disconnect (the heater or the proxy ended it).
-        self.on_link_lost: Callable[[BaseHaScanner | None], None] | None = None
         self._lock = asyncio.Lock()
         self._client: BaseBleakClient | None = None
         self._scanner: BaseHaScanner | None = None
@@ -428,9 +425,8 @@ class HeaterLink:
         schedules: dict[int, WeekSchedule] = {}
         async with self._operation("snapshot") as client:
             snapshot = await _read_snapshot(client)
-            # A slow read may fail on its own; a link that ended with it is
-            # not "heard" (re-raised: the operation reports the link loss and
-            # the poll fails, so the stall window is not cleared).
+            # A slow read may fail on its own; a link that ended with it fails
+            # the poll (re-raised), so a lost heater never counts as answering.
             try:
                 for address in settings:
                     values[address] = await _read_optional(client, address)
@@ -627,14 +623,7 @@ class HeaterLink:
                     type(err).__name__,
                     err,
                 )
-                scanner = self._scanner
                 await self._disconnect("gatt_error")
-                # A GATT failure is often the first sign of a link the heater
-                # dropped (supervision timeout, error=8, reported after our
-                # release): start the stall window; hearing the heater ends it
-                # (AM1382, 2026-11-25 08:19).
-                if self.on_link_lost is not None:
-                    self.on_link_lost(scanner)
                 raise HeaterUnavailableError(f"GATT {op} failed") from err
             except asyncio.CancelledError:
                 await self._disconnect("cancelled")
@@ -735,10 +724,6 @@ class HeaterLink:
                 self.source,
                 scanner is not None,
             )
-            # With no link between updates, a heater that went silent is only
-            # noticed here: start the stall window (hearing it ends it).
-            if self.on_link_lost is not None:
-                self.on_link_lost(scanner)
             if scanner is not None:
                 # A link the proxy leaked earlier keeps the heater from
                 # advertising: drop it, so the next update can find it. Under
@@ -988,5 +973,3 @@ class HeaterLink:
             _LOGGER.debug("DISCONNECTED %s link down (released)", self.address)
             return
         _LOGGER.debug("DISCONNECTED %s link lost", self.address)
-        if self.on_link_lost is not None:
-            self.on_link_lost(self._scanner)

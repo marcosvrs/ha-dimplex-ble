@@ -32,7 +32,8 @@ from .link import HeaterLink
 from .schedule_keeper import STORAGE_VERSION, pending_issue_id
 from .services import async_setup_services
 from .settings import CONF_REFRESH_TOKEN, is_settings_entry
-from .stall import silent_since, stall_issue_id
+from .stall import async_forget as async_forget_stall
+from .stall import async_poll_ok as async_poll_ok_stall
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,6 +85,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> b
             ).upper() == link.address and responder.is_proxy_device(
                 hass, link.source, event.data.get("device_id")
             ):
+                # The heater answered: a pairing it fails is not a stall.
+                async_poll_ok_stall(hass, entry.entry_id, entry.title)
                 entry.async_start_reauth(hass)
 
         entry.async_on_unload(
@@ -173,13 +176,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> 
         coordinator = entry.runtime_data
         await coordinator.async_shutdown()
         await coordinator.link.async_close()
+        async_forget_stall(hass, entry.entry_id)
     return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> None:
     """Drop the entry's repairs and its schedule backup together with the entry."""
-    ir.async_delete_issue(hass, DOMAIN, stall_issue_id(entry.entry_id))
-    silent_since(hass).pop(stall_issue_id(entry.entry_id), None)
+    async_forget_stall(hass, entry.entry_id)
     ir.async_delete_issue(hass, DOMAIN, pending_issue_id(entry.entry_id))
     await Store(
         hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.schedules"

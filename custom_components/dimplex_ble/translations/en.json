@@ -122,7 +122,7 @@
       "pairing_failed": "Pairing failed. Submit the PIN again.",
       "cannot_connect": "Couldn't reach Dimplex. Try again later.",
       "pairing_not_started": "Pairing didn't start. Submit to try again.",
-      "proxies_busy": "All proxies are busy — pairing will probably fail.",
+      "proxies_full": "Every proxy is busy: pairing may wait, or fail if other Bluetooth devices hold their connections.",
       "invalid_auth": "Dimplex did not accept the email or password.",
       "incomplete_sign_in": "Enter both the email and the password, or neither."
     }
@@ -443,7 +443,11 @@
   "issues": {
     "heater_stalled": {
       "title": "{name} stopped responding",
-      "description": "Home Assistant hasn't heard the heater for over a minute while its Bluetooth proxy is online: its Bluetooth has most likely stopped, and only a power cycle restarts it. If your installation has a mains isolator switch: switch it off, wait at least 5 seconds, then switch it on. If there is no isolator switch: switch off the circuit breaker or remove the fuse supplying the unit, wait at least 5 seconds, then switch it on. Home Assistant reconnects automatically. (A phone app connected to the heater also blocks it: the heater accepts one connection at a time.)"
+      "description": "{name} has not answered Home Assistant for 5 minutes, and no other proxy it could move to hears it, while its proxy {proxy} is online. Possible causes: {proxy} still holds an old Bluetooth link to the heater (the heater accepts only one link at a time, and the most common cause on tested heaters), the heater is switched off or out of range, or its Bluetooth stopped.\n\n1. Check that the heater is switched on and close any phone app connected to it.\n2. Restart {proxy}: unplug it, wait 5 seconds, and plug it in again.\n3. If the heater still does not answer after 5 minutes, power-cycle it. With a mains isolator switch: switch it off, wait at least 5 seconds, then switch it on. Without one: switch off the circuit breaker or remove the fuse supplying the unit, wait at least 5 seconds, then switch it on.\n\nThis repair disappears as soon as the heater answers again."
+    },
+    "heater_out_of_reach": {
+      "title": "{name} is out of reach of its proxy",
+      "description": "{name} has not answered Home Assistant for 5 minutes. Other Bluetooth proxies still hear it, but its proxy {proxy} cannot reach it.\n\nOpen the heater's entry in **Settings** > **Devices & services** > **Dimplex BLE** and select **Reconfigure** to move it to a proxy that hears it well, or move {proxy} nearer the heater. This repair disappears as soon as the heater answers again."
     },
     "schedule_pending": {
       "title": "{name}: schedule change waiting",

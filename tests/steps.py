@@ -44,12 +44,15 @@ async def given_heater_entry(
     fake_bt: FakeBluetooth,
     proxy: FakeProxy,
     heater: FakeHeater,
+    *,
+    loads: bool = True,
     **options: Any,
 ) -> EntityIds:
     """Set up the heater's config entry as the config flow creates it, without the flow.
 
     The heater joins the proxy's range; whether it is bonded is the heater's
-    own state. Returns the entity ids by their unique-id suffix (``"sound"``).
+    own state. ``loads=False`` expects the first poll to fail (setup retries).
+    Returns the entity ids by their unique-id suffix (``"sound"``).
     """
     proxy.add_heater(heater)
     if proxy not in fake_bt.proxies:
@@ -68,7 +71,7 @@ async def given_heater_entry(
         options=options,
     )
     entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id) is loads
     await hass.async_block_till_done()
     registry = er.async_get(hass)
     return {
@@ -82,11 +85,15 @@ async def given_paired_heater(
     fake_bt: FakeBluetooth,
     proxy: FakeProxy,
     heater: FakeHeater,
+    *,
+    loads: bool = True,
     **options: Any,
 ) -> EntityIds:
     """Like :func:`given_heater_entry`, for a heater already bonded to the proxy."""
     proxy.bond_with(heater)
-    return await given_heater_entry(hass, fake_bt, proxy, heater, **options)
+    return await given_heater_entry(
+        hass, fake_bt, proxy, heater, loads=loads, **options
+    )
 
 
 async def when_service(

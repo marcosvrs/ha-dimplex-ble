@@ -22,6 +22,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from . import stall
 from .const import (
     DOMAIN,
     UPDATE_INTERVAL,
@@ -81,7 +82,6 @@ from .protocol import (
 )
 from .requested import Requested
 from .schedule_keeper import ScheduleKeeper
-from .stall import StallMonitor
 
 _LOGGER = logging.getLogger(__name__)
 # Time the heater takes to restore its mode after Boost is ended.
@@ -156,10 +156,6 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         # 2026-11-24 18:44/18:48), so a stale "active" check must never write
         # after Away was left. Never held across polls.
         self._away_lock = asyncio.Lock()
-        self.stall = StallMonitor(
-            hass, entry.entry_id, entry.title, link.address, link.source
-        )
-        link.on_link_lost = self.stall.async_link_lost
         self.schedule_keeper = ScheduleKeeper(hass, entry.entry_id, entry.title)
         self._applying_pending = False
         # Saves and the flush of waiting changes never interleave, so a newer
@@ -207,11 +203,22 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 self._schedules_due = False
                 self._apply_schedules(schedules)
         except HeaterAuthError as err:
+            # The heater answered (it asked for a PIN): not a stall.
+            stall.async_poll_ok(
+                self.hass, self.config_entry.entry_id, self.config_entry.title
+            )
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key=err.translation_key
             ) from err
         except DimplexError as err:
             self._missed_polls += 1
+            stall.async_poll_failed(
+                self.hass,
+                self.config_entry.entry_id,
+                self.config_entry.title,
+                self.link.address,
+                self.link.source,
+            )
             if self.data is not None and self._missed_polls == 1:
                 _LOGGER.debug(
                     "POLL_MISSED %s kept last state: %s", self.link.address, err
@@ -228,7 +235,9 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             self._missed_polls = 0
             # An unchanged snapshot notifies nobody either: restart counting.
             self.async_update_listeners()
-        self.stall.async_heard()
+        stall.async_poll_ok(
+            self.hass, self.config_entry.entry_id, self.config_entry.title
+        )
         if self.schedule_keeper.pending and not self._applying_pending:
             # The heater answers again: write the changes that waited for it.
             self._applying_pending = True
@@ -257,11 +266,6 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         finally:
             self._applying_pending = False
 
-    async def async_shutdown(self) -> None:
-        """Cancel the stall window, then stop polling."""
-        self.stall.async_stop()
-        await super().async_shutdown()
-
     @callback
     def async_handle_advertisement(
         self, service_info: BluetoothServiceInfoBleak
@@ -269,10 +273,8 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         """Refresh at once when the pinned proxy sees an unavailable heater again.
 
         Registered for every advertisement: a released heater re-sends identical
-        data, which change-driven callbacks never report. Any scanner hearing it
-        also proves the heater's radio has not stalled.
+        data, which change-driven callbacks never report.
         """
-        self.stall.async_heard()
         if (
             self.last_update_success
             or service_info.source != self.link.source

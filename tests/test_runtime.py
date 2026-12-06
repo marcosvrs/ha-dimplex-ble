@@ -42,7 +42,7 @@ from custom_components.dimplex_ble.errors import (
 )
 from custom_components.dimplex_ble.protocol import SOUND
 from custom_components.dimplex_ble.schedule_keeper import pending_issue_id
-from custom_components.dimplex_ble.stall import silent_since, stall_issue_id
+from custom_components.dimplex_ble.stall import stall_issue_id
 
 UNIT = "select.dimplex_panel_heater_am6532_display_temperature_unit"
 
@@ -502,7 +502,16 @@ async def test_removing_an_entry_drops_its_repairs_and_backup(
     entry = make_entry(hass)
     stall_id = stall_issue_id(entry.entry_id)
     pending_id = pending_issue_id(entry.entry_id)
-    silent_since(hass)[stall_id] = (1.0, None)
+    failing_since = hass.data.setdefault(f"{DOMAIN}_failing_since", {})
+    failing_since[entry.entry_id] = dt_util.utcnow()
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        stall_id,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="heater_stalled",
+    )
     ir.async_create_issue(
         hass,
         DOMAIN,
@@ -516,7 +525,8 @@ async def test_removing_an_entry_drops_its_repairs_and_backup(
 
     await async_remove_entry(hass, entry)
 
-    assert stall_id not in silent_since(hass)
+    assert entry.entry_id not in failing_since
+    assert ir.async_get(hass).async_get_issue(DOMAIN, stall_id) is None
     assert ir.async_get(hass).async_get_issue(DOMAIN, pending_id) is None
     assert storage_key not in hass_storage
     await async_remove_entry(hass, entry)  # nothing left: still fine

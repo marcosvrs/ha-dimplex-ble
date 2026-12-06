@@ -1,4 +1,4 @@
-"""Stalled-heater repair and the per-poll connection mode against a fake proxy."""
+"""The per-poll connection mode against a fake proxy."""
 
 from __future__ import annotations
 
@@ -8,18 +8,14 @@ from datetime import timedelta
 
 import pytest
 from aioesphomeapi.api_pb2 import ExecuteServiceArgument, ExecuteServiceRequest
-from conftest import ADDRESS, PIN, PROXY, FakeProxy
-from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import CoreState
+from conftest import ADDRESS, PIN, PROXY
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
 
-from custom_components.dimplex_ble import async_remove_entry
 from custom_components.dimplex_ble.const import (
     CONF_ADDRESS,
     CONF_BOOST_MINUTES,
@@ -32,11 +28,8 @@ from custom_components.dimplex_ble.const import (
 from custom_components.dimplex_ble.coordinator import DimplexCoordinator
 from custom_components.dimplex_ble.link import HeaterLink
 from custom_components.dimplex_ble.protocol import SOUND
-from custom_components.dimplex_ble.stall import STALL_WINDOW, StallMonitor
 
 pytestmark = pytest.mark.usefixtures("skip_dependencies")
-
-OTHER = "14:C1:9F:22:4C:DA"
 
 
 def make_entry(hass, **options) -> MockConfigEntry:
@@ -62,248 +55,8 @@ async def advance(hass, seconds: float) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
-def issue(hass, entry):
-    return ir.async_get(hass).async_get_issue(
-        DOMAIN, f"heater_stalled_{entry.entry_id}"
-    )
-
-
 def kinds(events):
     return [e if isinstance(e, str) else e[0] for e in events]
-
-
-async def drop_link(hass, entry, proxy: FakeProxy, *, silent: bool = True) -> None:
-    """The heater drops the link during an update (supervision timeout).
-
-    Like AM1382 on 2026-11-25: the loss surfaces as a GATT error mid-read.
-    """
-    from conftest import gatt_failure
-
-    proxy.read_error = gatt_failure(133)
-    proxy.sees_heater = not silent
-    await entry.runtime_data.async_refresh()
-    proxy.read_error = None
-
-
-# --- Feature A: stalled-heater repair --------------------------------------
-
-
-async def test_abnormal_drop_and_silence_raise_the_repair_once(
-    hass, fake_bt, caplog
-) -> None:
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    await setup(hass, entry)
-    caplog.set_level(logging.INFO, "custom_components.dimplex_ble")
-
-    await drop_link(hass, entry, proxy)
-    await advance(hass, STALL_WINDOW - 1)
-    assert issue(hass, entry) is None
-
-    await advance(hass, STALL_WINDOW + 1)
-    found = issue(hass, entry)
-    assert found is not None
-    assert found.severity is ir.IssueSeverity.WARNING
-    assert found.is_fixable is False
-    assert found.translation_key == "heater_stalled"
-    assert found.translation_placeholders == {"name": entry.title}
-    warnings = [
-        r
-        for r in caplog.records
-        if r.levelno == logging.WARNING and r.name.startswith("custom_components")
-    ]
-    assert len(warnings) == 1
-    assert ADDRESS in warnings[0].getMessage()
-
-    # The user power-cycles the heater: any scanner hearing it clears the repair.
-    fake_bt.advertise(OTHER)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert issue(hass, entry) is None
-    assert any(
-        r.levelno == logging.INFO and "responds again" in r.getMessage()
-        for r in caplog.records
-    )
-
-
-async def test_advertisement_within_the_window_raises_nothing(hass, fake_bt) -> None:
-    proxy = fake_bt.add()
-    fake_bt.add(FakeProxy(OTHER))
-    entry = make_entry(hass)
-    await setup(hass, entry)
-
-    await drop_link(hass, entry, proxy)
-    await advance(hass, 5)
-    fake_bt.advertise(OTHER)  # another proxy hears it: the radio is alive
-    await advance(hass, STALL_WINDOW + 5)
-
-    assert issue(hass, entry) is None
-
-
-async def test_successful_snapshot_clears_the_repair(hass, fake_bt) -> None:
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    await setup(hass, entry)
-    await drop_link(hass, entry, proxy)
-    await advance(hass, STALL_WINDOW + 1)
-    assert issue(hass, entry) is not None
-
-    proxy.sees_heater = True  # route back, no advertisement callback involved
-    await advance(hass, STALL_WINDOW + 15)
-
-    assert issue(hass, entry) is None
-
-
-async def test_our_disconnects_never_raise_the_repair(hass, fake_bt) -> None:
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    coordinator = await setup(hass, entry)
-    client = proxy.clients[0]
-
-    # bleak-esphome calls back for our own disconnect too.
-    await coordinator.link.async_close()
-    proxy.sees_heater = False
-    client.disconnected_callback()
-    await advance(hass, STALL_WINDOW + 1)
-    assert issue(hass, entry) is None
-
-    assert await hass.config_entries.async_unload(entry.entry_id)
-
-
-async def test_unload_cancels_a_pending_window(hass, fake_bt) -> None:
-    """No timer survives the entry (the harness fails on lingering timers)."""
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    await setup(hass, entry)
-    await drop_link(hass, entry, proxy)
-
-    assert await hass.config_entries.async_unload(entry.entry_id)
-    proxy.clients[0].disconnected_callback()  # a late link-down after unload
-    await advance(hass, STALL_WINDOW + 1)
-
-    assert entry.state is ConfigEntryState.NOT_LOADED
-    assert issue(hass, entry) is None
-
-
-async def test_drop_while_home_assistant_stops_raises_nothing(hass, fake_bt) -> None:
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    coordinator = await setup(hass, entry)
-    hass.set_state(CoreState.stopping)
-    try:
-        await drop_link(hass, entry, proxy)
-        assert coordinator.stall._cancel_timer is None
-    finally:
-        hass.set_state(CoreState.running)
-
-
-async def test_proxy_offline_at_drop_raises_nothing(hass, fake_bt) -> None:
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    await setup(hass, entry)
-
-    proxy.runtime.available = False  # ESPHome API down: a proxy problem
-    await drop_link(hass, entry, proxy)
-    await advance(hass, STALL_WINDOW + 1)
-
-    assert issue(hass, entry) is None
-
-
-async def test_proxy_reconnecting_within_the_window_raises_nothing(
-    hass, fake_bt
-) -> None:
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    await setup(hass, entry)
-
-    await drop_link(hass, entry, proxy)
-    proxy.reconnect_api()  # the proxy rebooted: new scanner object
-    await advance(hass, STALL_WINDOW + 1)
-
-    assert issue(hass, entry) is None
-
-
-async def test_removing_the_entry_removes_its_repair(hass, fake_bt) -> None:
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    await setup(hass, entry)
-    await drop_link(hass, entry, proxy)
-    await advance(hass, STALL_WINDOW + 1)
-    assert issue(hass, entry) is not None
-
-    await async_remove_entry(hass, entry)
-
-    assert issue(hass, entry) is None
-    assert await hass.config_entries.async_unload(entry.entry_id)
-
-
-async def test_a_second_window_never_raises_twice(hass, fake_bt, caplog) -> None:
-    proxy = fake_bt.add()
-    monitor = StallMonitor(hass, "entry", "Heater", ADDRESS, PROXY)
-    caplog.set_level(logging.WARNING, "custom_components.dimplex_ble")
-
-    monitor.async_link_lost(proxy.scanner)
-    await advance(hass, STALL_WINDOW + 1)
-    monitor.async_link_lost(proxy.scanner)
-    monitor.async_link_lost(proxy.scanner)  # restarts, never stacks timers
-    await advance(hass, 2 * STALL_WINDOW + 2)
-
-    assert ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
-    assert (
-        len([r for r in caplog.records if r.name.startswith("custom_components")]) == 1
-    )
-    monitor.async_stop()
-    monitor.async_link_lost(proxy.scanner)  # stopped: ignored
-    assert monitor._cancel_timer is None
-    monitor.async_heard()
-    assert not ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
-
-
-async def test_a_repair_cleared_by_a_sighting_is_raised_again(
-    hass, fake_bt, caplog
-) -> None:
-    proxy = fake_bt.add()
-    monitor = StallMonitor(hass, "entry", "Heater", ADDRESS, PROXY)
-    caplog.set_level(logging.INFO, "custom_components.dimplex_ble")
-    monitor.async_link_lost(proxy.scanner)
-    await advance(hass, STALL_WINDOW + 1)
-    assert ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
-
-    monitor.async_heard()
-
-    assert not ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
-    [cleared] = [r for r in caplog.records if r.levelno == logging.INFO]
-    assert cleared.getMessage() == (f"Heater {ADDRESS} responds again; repair cleared")
-
-    monitor.async_link_lost(proxy.scanner)
-    await advance(hass, 2 * STALL_WINDOW + 2)
-    assert ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
-    monitor.async_stop()
-
-
-async def test_a_sighting_at_the_start_of_the_silence_keeps_the_repair(
-    hass, fake_bt, monkeypatch
-) -> None:
-    """A retry that finds the heater last heard when the silence began."""
-    from custom_components.dimplex_ble import stall
-
-    proxy = fake_bt.add()
-    monkeypatch.setattr(stall, "monotonic", lambda: 110.0)
-    ir.async_create_issue(
-        hass,
-        DOMAIN,
-        "heater_stalled_entry",
-        is_fixable=False,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="heater_stalled",
-    )
-    stall.silent_since(hass)["heater_stalled_entry"] = (100.0, proxy.scanner)
-    proxy.scanner.discovered_device_timestamps[ADDRESS] = 100.0
-    monitor = StallMonitor(hass, "entry", "Heater", ADDRESS, PROXY)
-
-    monitor.async_link_lost(proxy.scanner)
-
-    assert ir.async_get(hass).async_get_issue(DOMAIN, "heater_stalled_entry")
-    monitor.async_stop()
 
 
 # --- Feature B: connection mode option -------------------------------------
@@ -506,19 +259,6 @@ async def test_per_poll_cancel_during_pair_waits_for_pair(hass, fake_bt) -> None
     assert "read" not in kinds(proxy.events)
 
 
-async def test_per_poll_disconnect_is_ours_not_a_stall(hass, fake_bt) -> None:
-    proxy = fake_bt.add()
-    link = per_poll_link(hass)
-    lost = []
-    link.on_link_lost = lost.append
-
-    await link.async_snapshot()
-    proxy.clients[0].disconnected_callback()  # the callback for our disconnect
-
-    assert lost == []
-    assert proxy.events[-1] == "disconnect"
-
-
 # --- Review round 2 ------------------------------------------------------------
 
 
@@ -544,10 +284,15 @@ async def test_a_pin_request_without_a_stored_pin_asks_the_user(hass, fake_bt) -
     await hass.async_block_till_done(wait_background_tasks=True)
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
 
+    failing_since = hass.data.setdefault(f"{DOMAIN}_failing_since", {})
+    failing_since[entry.entry_id] = dt_util.utcnow() - timedelta(minutes=4)
+
     fake_bt.passkey_request(proxy)
     await hass.async_block_till_done(wait_background_tasks=True)
     [flow] = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert flow["context"]["source"] == "reauth"
+    # The heater answered: the pairing failing next is no stall.
+    assert entry.entry_id not in failing_since
 
 
 async def test_a_stored_pin_answers_by_itself(hass, fake_bt) -> None:
@@ -557,28 +302,6 @@ async def test_a_stored_pin_answers_by_itself(hass, fake_bt) -> None:
     fake_bt.passkey_request(proxy)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
-
-
-async def test_a_repair_raised_before_a_reload_is_cleared_when_heard(
-    hass, fake_bt
-) -> None:
-    fake_bt.add()
-    entry = make_entry(hass)
-    coordinator = await setup(hass, entry)
-    ir.async_create_issue(
-        hass,
-        DOMAIN,
-        coordinator.stall.issue_id,
-        is_fixable=False,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="heater_stalled",
-    )
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    entry.runtime_data.stall.async_heard()
-
-    assert issue(hass, entry) is None
 
 
 # --- Review round 3 ------------------------------------------------------------
@@ -779,45 +502,11 @@ async def test_a_malformed_away_record_never_writes_an_unheated_away(
     assert away[6] == 7
 
 
-async def test_a_read_failure_then_silence_raises_the_repair(hass, fake_bt) -> None:
-    """AM1382 2026-11-25 08:19: the timeout surfaced as a GATT read error first."""
-    from conftest import gatt_failure
-
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    coordinator = await setup(hass, entry)
-    proxy.read_error = gatt_failure(133)
-    proxy.sees_heater = False
-
-    await coordinator.async_refresh()
-    await advance(hass, STALL_WINDOW + 1)
-
-    assert issue(hass, entry) is not None
-
-
-async def test_a_read_failure_on_a_heater_still_heard_raises_nothing(
-    hass, fake_bt
-) -> None:
-    from conftest import gatt_failure
-
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    coordinator = await setup(hass, entry)
-    proxy.read_error = gatt_failure(133)
-
-    await coordinator.async_refresh()
-    proxy.read_error = None
-    fake_bt.advertise(PROXY)
-    await advance(hass, STALL_WINDOW + 1)
-
-    assert issue(hass, entry) is None
-
-
 @pytest.mark.parametrize("failing", ["settings", "schedules"])
-async def test_a_link_lost_in_a_slow_read_is_not_heard(
+async def test_a_link_lost_in_a_slow_read_fails_the_poll(
     hass, fake_bt, monkeypatch, failing
 ) -> None:
-    """Codex review: the earlier snapshot must not clear the stall window."""
+    """The snapshot read before it must not count as the heater answering."""
     from conftest import gatt_failure
 
     from custom_components.dimplex_ble import link as link_module
@@ -830,330 +519,22 @@ async def test_a_link_lost_in_a_slow_read_is_not_heard(
 
     async def lose_link(*args, **kwargs):
         proxy.clients[-1].is_connected = False  # supervision timeout
-        proxy.sees_heater = False
         raise gatt_failure(133)
 
     if failing == "settings":
-        monkeypatch.setattr(link_module, "_read_optional", _settings_breaker(lose_link))
+        real = link_module._read_optional
+
+        async def read(client, address):
+            if address == SOUND:
+                return await lose_link()
+            return await real(client, address)
+
+        monkeypatch.setattr(link_module, "_read_optional", read)
     else:
         monkeypatch.setattr(link_module, "_read_schedules", lose_link)
 
     await coordinator.async_refresh()
-    assert coordinator.last_update_success  # one missed poll keeps the state
+    assert not coordinator.fresh  # one missed poll keeps the state
     await coordinator.async_refresh()
+
     assert not coordinator.last_update_success
-    await advance(hass, STALL_WINDOW + 1)
-
-    assert issue(hass, entry) is not None
-
-
-def _settings_breaker(lose_link):
-    """Fail the first slow-setting read (Sound), not the snapshot reads."""
-    from custom_components.dimplex_ble import link as link_module
-    from custom_components.dimplex_ble.protocol import SOUND
-
-    real = link_module._read_optional
-
-    async def read(client, address):
-        if address == SOUND:
-            return await lose_link()
-        return await real(client, address)
-
-    return read
-
-
-async def test_a_heater_silent_between_updates_raises_the_repair(hass, fake_bt) -> None:
-    """No link between updates: silence is noticed as 'proxy does not see it'.
-
-    Polls keep finding it unseen; the window they start is not postponed.
-    """
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    await setup(hass, entry)
-    proxy.sees_heater = False  # stalled while no update was running
-
-    await advance(hass, UPDATE_INTERVAL.total_seconds() + 1)  # first unseen poll
-    assert issue(hass, entry) is None
-    await advance(hass, UPDATE_INTERVAL.total_seconds() + STALL_WINDOW + 2)
-
-    assert issue(hass, entry) is not None
-
-
-async def test_a_repair_left_inactive_by_a_restart_is_raised_again(
-    hass, fake_bt, monkeypatch
-) -> None:
-    """AM8224 2026-11-26: raised 22:23, gone after the 05:45 restart for good.
-
-    The repair isn't persistent, so after a restart the registry keeps only an
-    inactive record; a heater still silent must get the repair again.
-    """
-    import dataclasses
-
-    from custom_components.dimplex_ble import stall
-
-    clock = _Clock()
-    monkeypatch.setattr(stall, "monotonic", clock)
-    registry = ir.async_get(hass)
-    proxy = fake_bt.add()
-    proxy.sees_heater = False
-    entry = make_entry(hass)
-    key = (DOMAIN, f"heater_stalled_{entry.entry_id}")
-    ir.async_create_issue(
-        hass,
-        DOMAIN,
-        key[1],
-        is_fixable=False,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="heater_stalled",
-    )
-    registry.issues[key] = dataclasses.replace(registry.issues[key], active=False)
-    await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert entry.state is ConfigEntryState.SETUP_RETRY
-
-    clock.now += STALL_WINDOW + 1
-    await advance(hass, 700)  # the next setup retry runs
-
-    assert issue(hass, entry).active
-
-
-async def test_a_link_dropped_by_the_heater_mid_update_raises_the_repair(
-    hass, fake_bt
-) -> None:
-    """bleak-esphome reports the link-down while our read still waits."""
-    from conftest import gatt_failure
-
-    proxy = fake_bt.add()
-    entry = make_entry(hass)
-    coordinator = await setup(hass, entry)
-    proxy.read_gate = hass.loop.create_future()
-    refresh = hass.async_create_task(coordinator.async_refresh())
-    await asyncio.sleep(0.01)
-
-    client = proxy.clients[-1]
-    client.is_connected = False
-    proxy.sees_heater = False
-    client.disconnected_callback()  # supervision timeout, error=8
-    proxy.read_error = gatt_failure(133)
-    proxy.read_gate.set_result(None)
-    await refresh
-    await advance(hass, STALL_WINDOW + 1)
-
-    assert issue(hass, entry) is not None
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-async def test_a_heater_silent_through_setup_retries_raises_the_repair(
-    hass, fake_bt, monkeypatch
-) -> None:
-    """AM6532 2026-11-25 12:23: stalled in the first update after a restart.
-
-    Every setup retry builds a new monitor; the silence start must survive.
-    """
-    from custom_components.dimplex_ble import stall
-
-    clock = _Clock()
-    monkeypatch.setattr(stall, "monotonic", clock)
-    proxy = fake_bt.add()
-    proxy.sees_heater = False
-    entry = make_entry(hass)
-    await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert entry.state is ConfigEntryState.SETUP_RETRY
-    assert issue(hass, entry) is None
-
-    clock.now += STALL_WINDOW + 1
-    await advance(hass, 700)  # the next setup retry runs
-
-    assert entry.state is ConfigEntryState.SETUP_RETRY
-    assert issue(hass, entry) is not None
-
-
-async def test_a_heater_back_before_the_window_ends_raises_nothing(
-    hass, fake_bt, monkeypatch
-) -> None:
-    """The next retry finds the heater: setup loads and the silence is over."""
-    from custom_components.dimplex_ble import stall
-
-    clock = _Clock()
-    monkeypatch.setattr(stall, "monotonic", clock)
-    proxy = fake_bt.add()
-    proxy.sees_heater = False
-    entry = make_entry(hass)
-    await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    proxy.sees_heater = True  # power-cycled within the minute
-    await hass.config_entries.async_reload(entry.entry_id)  # the next retry
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert entry.state is ConfigEntryState.LOADED
-    assert not stall.silent_since(hass)
-
-    proxy.sees_heater = False  # a later, separate silence starts afresh
-    await entry.runtime_data.async_refresh()
-    clock.now += STALL_WINDOW - 1
-    await advance(hass, 1)
-    assert issue(hass, entry) is None
-    assert stall.silent_since(hass)
-
-
-@pytest.mark.parametrize("gap", ["heard", "proxy_rebooted"])
-async def test_an_interrupted_silence_between_retries_starts_afresh(
-    hass, fake_bt, monkeypatch, gap
-) -> None:
-    """Codex review: nothing listens between retries; the carried start must
-    not survive a sighting or a proxy reboot in that gap."""
-    from custom_components.dimplex_ble import stall
-
-    clock = _Clock()
-    monkeypatch.setattr(stall, "monotonic", clock)
-    proxy = fake_bt.add()
-    proxy.sees_heater = False
-    entry = make_entry(hass)
-    await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    clock.now += 30
-    if gap == "heard":
-        fake_bt.advertise(PROXY)  # no monitor is listening now
-        proxy.sees_heater = False
-    else:
-        proxy.reconnect_api()
-    clock.now += STALL_WINDOW - 20  # 70 s since the first start, 40 s since the gap
-    await advance(hass, 700)
-
-    assert issue(hass, entry) is None
-
-
-async def test_a_sighting_long_before_the_retry_counts_from_the_sighting(
-    hass, fake_bt, monkeypatch
-) -> None:
-    """Codex review: silence is measured from the last sighting, not the retry."""
-    from custom_components.dimplex_ble import stall
-
-    clock = _Clock()
-    monkeypatch.setattr(stall, "monotonic", clock)
-    proxy = fake_bt.add()
-    proxy.sees_heater = False
-    entry = make_entry(hass)
-    await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    clock.now += 10
-    fake_bt.advertise(PROXY)  # heard once in the gap, then silent again
-    proxy.sees_heater = False
-    clock.now += STALL_WINDOW + 5  # 65 s after that sighting
-    await advance(hass, 700)
-
-    assert issue(hass, entry) is not None
-
-
-async def test_a_weaker_proxy_hearing_the_heater_counts_as_a_sighting(
-    hass, fake_bt, monkeypatch
-) -> None:
-    """Codex review: the newest sighting on any scanner, not the preferred one."""
-    from custom_components.dimplex_ble import stall
-
-    clock = _Clock()
-    monkeypatch.setattr(stall, "monotonic", clock)
-    proxy = fake_bt.add()
-    other = fake_bt.add(FakeProxy(OTHER))
-    proxy.sees_heater = other.sees_heater = False
-    proxy.scanner.discovered_device_timestamps[ADDRESS] = clock.now - 100  # stale
-    entry = make_entry(hass)
-    await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    clock.now += 30
-    fake_bt.advertise(OTHER)  # only the far proxy hears it, in the gap
-    other.sees_heater = False
-    clock.now += 40  # 70 s since the start, 40 s since that sighting
-    await advance(hass, 700)
-
-    assert issue(hass, entry) is None
-
-
-async def test_a_sighting_between_retries_clears_a_shown_repair(
-    hass, fake_bt, monkeypatch
-) -> None:
-    """Codex review: a repair from before must not outlive a gap sighting."""
-    from custom_components.dimplex_ble import stall
-
-    clock = _Clock()
-    monkeypatch.setattr(stall, "monotonic", clock)
-    proxy = fake_bt.add()
-    proxy.sees_heater = False
-    entry = make_entry(hass)
-    await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    clock.now += STALL_WINDOW + 1
-    await advance(hass, 700)
-    assert issue(hass, entry) is not None
-
-    fake_bt.advertise(PROXY)  # heard in the gap, setup still fails after
-    proxy.sees_heater = False
-    clock.now += 5
-    await advance(hass, 1400)
-
-    assert issue(hass, entry) is None
-
-
-async def test_a_sighting_after_a_proxy_reconnect_clears_a_shown_repair(
-    hass, fake_bt, monkeypatch
-) -> None:
-    """Codex review round 4: the scanner changed and the heater was heard."""
-    from custom_components.dimplex_ble import stall
-
-    clock = _Clock()
-    monkeypatch.setattr(stall, "monotonic", clock)
-    proxy = fake_bt.add()
-    proxy.sees_heater = False
-    entry = make_entry(hass)
-    await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    clock.now += STALL_WINDOW + 1
-    await advance(hass, 700)
-    assert issue(hass, entry) is not None
-
-    proxy.reconnect_api()  # new scanner object
-    clock.now += 1
-    fake_bt.advertise(PROXY)  # heard in the gap
-    proxy.sees_heater = False
-    clock.now += 5
-    await advance(hass, 1400)
-
-    assert issue(hass, entry) is None
-
-
-async def test_a_sighting_before_a_proxy_reconnect_still_counts(
-    hass, fake_bt, monkeypatch
-) -> None:
-    """Codex review round 5: heard on the old scanner, then the proxy reconnects."""
-    from custom_components.dimplex_ble import stall
-
-    clock = _Clock()
-    monkeypatch.setattr(stall, "monotonic", clock)
-    proxy = fake_bt.add()
-    proxy.sees_heater = False
-    entry = make_entry(hass)
-    await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    clock.now += STALL_WINDOW + 1
-    await advance(hass, 700)
-    assert issue(hass, entry) is not None
-
-    clock.now += 1
-    fake_bt.advertise(PROXY)  # heard on the old scanner
-    proxy.sees_heater = False
-    proxy.reconnect_api()  # then the proxy reconnects
-    clock.now += 5
-    await advance(hass, 1400)
-
-    assert issue(hass, entry) is None

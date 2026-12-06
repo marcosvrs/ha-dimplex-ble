@@ -73,7 +73,7 @@ Each Python module in `custom_components/dimplex_ble` has one job:
 - **`sensor.py`**: diagnostic sensors, including estimated power and estimated energy
 - **`services.py`**: the actions `set_schedule`, `get_schedule`, `restore_schedule` and `get_gatt_services`
 - **`settings.py`**: reads the Dimplex entry and reloads heaters when it changes
-- **`stall.py`**: `StallMonitor`, the stalled-heater repair
+- **`stall.py`**: the stopped-responding repair
 - **`switch.py`**: Sound, Setback, open window detection, pre-emptive heating and Advance
 - **`update.py`**: the firmware update entity
 
@@ -96,7 +96,7 @@ Slow settings stay due until every one of them was read. A failed settings read 
 
 ### One operation
 
-`HeaterLink._operation` in [`link.py`](../../custom_components/dimplex_ble/link.py) runs every GATT sequence. It takes the link's lock, connects and pairs, asks once per link for fast connection parameters, runs the clock check when due, yields the client and disconnects on every outcome. A GATT error drops the link, starts the stall window and raises `HeaterUnavailableError`. Commands such as a setpoint write run as their own operation and do not wait for the next poll.
+`HeaterLink._operation` in [`link.py`](../../custom_components/dimplex_ble/link.py) runs every GATT sequence. It takes the link's lock, connects and pairs, asks once per link for fast connection parameters, runs the clock check when due, yields the client and disconnects on every outcome. A GATT error drops the link and raises `HeaterUnavailableError`. Commands such as a setpoint write run as their own operation and do not wait for the next poll.
 
 ### A fast poll
 
@@ -144,7 +144,7 @@ Only the config flow reuses a link. `HeaterLink.async_pair` leaves the link open
 
 ### Advertisements
 
-Each heater registers a callback for every advertisement of its address, including identical repeats that change-driven callbacks skip. Any advertisement on any scanner proves the heater's radio works and clears the stall window. When the last poll failed and the advertisement came from the pinned proxy, the coordinator requests a refresh at once.
+Each heater registers a callback for every advertisement of its address, including identical repeats that change-driven callbacks skip. When the last poll failed and the advertisement came from the pinned proxy, the coordinator requests a refresh at once.
 
 ### A poll, step by step
 
@@ -250,18 +250,19 @@ The bond belongs to one proxy, so each heater stays pinned to the proxy chosen a
 
 ### Pinning
 
-`HeaterLink.route()` returns a route only when the pinned scanner currently sees the heater. The link then builds its client with `scanner.connector.client`, because habluetooth cannot pin a connection to a source. When the route is missing, the operation fails with `HeaterUnavailableError` and starts the stall window. A proxy whose API reconnected registers a new scanner object, and the link drops any client built on the old one. Moving a heater to another proxy means a reconfiguration and possibly a new PIN. Heaters keep bonds with several centrals ([H14](research/esphome-ble-findings.md#h14-heater-keeps-bonds-with-several-centrals)).
+`HeaterLink.route()` returns a route only when the pinned scanner currently sees the heater. The link then builds its client with `scanner.connector.client`, because habluetooth cannot pin a connection to a source. When the route is missing, the operation fails with `HeaterUnavailableError`. A proxy whose API reconnected registers a new scanner object, and the link drops any client built on the old one. Moving a heater to another proxy means a reconfiguration and possibly a new PIN. Heaters keep bonds with several centrals ([H14](research/esphome-ble-findings.md#h14-heater-keeps-bonds-with-several-centrals)).
 
 ### The proxy survey
 
-`_survey_proxies` in [`config_flow.py`](../../custom_components/dimplex_ble/config_flow.py) lists every proxy that hears the heater. A proxy is selectable only when it exposes both responder actions and its API is connected. Other proxies appear in a "Not shown" note. The survey ranks selectable proxies by tier, then the current proxy, then signal strength:
+`_survey_proxies` in [`config_flow.py`](../../custom_components/dimplex_ble/config_flow.py) lists every proxy that hears the heater. A proxy is selectable only when a link could go through it (`responder.can_route`, the same test as `HeaterLink.route`): it exposes both responder actions, its API is connected and its scanner has a connector. Other proxies appear in a "Not shown" note. The survey ranks selectable proxies by `_Candidate.sort_key`:
 
-- **Tier 0**: free slots and fewer than two connections
-- **Tier 1**: free slots but already two connections
-- **Tier 2**: slot information unknown
-- **Tier 3**: no free slot
+1. **Slots**: a free slot, then slot information unknown, then no free slot
+2. **Signal**: good, then weak (below −85 dBm), then no reading (ESPHome reports 0 or −127 dBm)
+3. **The current proxy** (reconfiguration), which already holds the bond. It comes after signal, so a weak current proxy is not preselected when another hears the heater well
+4. **Fewer connections**: the larger of the live allocations and the number of heater entries pinned to that proxy (the heater's own entry only counts on its current proxy, which ranks earlier anyway)
+5. **Stronger signal**, then the name
 
-The connection count is the larger of the live allocations and the number of other heater entries pinned to that proxy. The limit of two comes from RC-4: an ESP32-S3 controller refuses a third uncached link after each Home Assistant restart ([findings](research/esphome-ble-findings.md#rc-4-third-uncached-link-refused-by-the-controller-1610-1708)). The first option carries the "Recommended" label. When every proxy is busy, the form shows a warning but still lets the user choose.
+The number of heaters is no limit: the [link lease](#link-lease-per-proxy) keeps each proxy at two links and queues the rest. The −85 dBm line comes from prior art, which reports that links worse than −85 dBm drop ([hardware research](research/dimplex-ble-hardware-research.md)); this project has not measured it. The first option carries the "Recommended" label. Each option shows at most one tag, by priority: "⚠ full", "⚠ weak signal", "current", "Recommended". When every proxy is full, the form shows a warning but still lets the user choose: if the heaters' own links fill the proxy, pairing waits in the lease's line; if other Bluetooth devices hold the slots, the lease still allows one link and the connect can fail.
 
 ### Repairs release the link first
 
@@ -310,29 +311,18 @@ sequenceDiagram
 
 A flow the user closes never cancels a running `pair()`. `async_remove` hands the pairing task to a background cleanup that waits for it, closes the link and reloads a paused entry. The cleanup never clears the responder, because another heater's pairing may own it.
 
-## Stalled-heater repair
+## Stopped-responding repair
 
-`StallMonitor` in [`stall.py`](../../custom_components/dimplex_ble/stall.py) raises a repair when a heater goes silent after an abnormal link loss. On hardware, such a heater stopped advertising to every receiver until a power cycle at the wall ([findings](research/esphome-ble-findings.md#heater-ble-stall-am8224-1408-and-1719-am2086-1734)).
+[`stall.py`](../../custom_components/dimplex_ble/stall.py) raises the warning issue `heater_stalled_<entry_id>` when a heater's polls have failed for 5 minutes (`STALL_AFTER`, five polls) while its pinned proxy's API is connected. The next successful poll deletes it. The issue is not fixable from Home Assistant.
 
-### Triggers
+On the bench, the stalls seen in production were links the proxy leaked: the heater stays connected to the proxy, stops advertising and refuses other connections until the proxy restarts ([analysis](research/heater-firmware-ble-analysis.md)). The repair cannot tell a leaked link from a heater that is switched off or out of every proxy's range, so its text lists those causes, then asks for a proxy restart and a power cycle of the heater only if that does not help. A failed connect or a `ROUTE_NOT_SEEN` already asks the proxy to [drop its link](#force-disconnect-after-a-leaked-link) to the heater, so the repair appears only when that did not work.
 
-Three events start the 60 second window (`STALL_WINDOW`):
-
-- **GATT failure**: an operation failed with a GATT error, which is often the first sign of a link the heater dropped
-- **Link lost**: the held client went down without our disconnect
-- **Route not seen**: the pinned proxy does not see the heater when an operation starts
-
-A trigger is ignored when the proxy itself is the problem: its scanner object changed or its API is not connected. A window already running is kept, so repeated polls cannot postpone the repair.
-
-### Raising and clearing
-
-When the window expires and the proxy is still online, the monitor creates the warning issue `heater_stalled_<entry_id>`. The issue is not fixable from Home Assistant: its text asks for a power cycle. Any sighting clears both the window and the issue: an advertisement on any scanner or a successful snapshot.
-
-A heater silenced by a leaked proxy link looks the same, so a failed connect or a `ROUTE_NOT_SEEN` also asks the proxy to drop its link to the heater. If that does not bring the heater back, rebooting its proxy is the next step, before a power cycle.
-
-### Carried across setup retries
-
-A heater that stalls during the first poll after a restart leaves its entry retrying setup, and each retry builds a new monitor. The start of the silence therefore lives in `hass.data` with the scanner it was measured on. A new monitor resumes from it, with two corrections. A sighting newer than the start moves the start and clears a repair shown meanwhile. A different scanner object on the pinned proxy (the proxy rebooted) starts the window afresh.
+- **Not flapping**: only polls count, a failed one keeps the start and a successful one clears it. One missed poll keeps the last state, so a single timeout never raises the repair.
+- **Heard by another proxy**: a heater another selectable proxy (`responder.can_route`) still hears is advertising, so no proxy holds a link to it. The issue then uses the `heater_out_of_reach` text instead, which says to move the heater with **Reconfigure** or move its proxy nearer.
+- **Polling stops**: unloading the entry (disabled, reloaded, removed) forgets the start, and a poll that ends with the heater asking for a PIN counts as an answer, so time without polls never counts as failing.
+- **Proxy offline**: a failed poll while the proxy's API is down forgets the start and deletes a shown repair, whose advice would point at a proxy Home Assistant already shows as unavailable. Home Assistant already shows the proxy as unavailable, and the 5 minutes start again once it is back.
+- **Setup retries**: a heater that fails its first poll after a restart leaves its entry retrying setup, and each retry builds a new coordinator. The start of the failures therefore lives in `hass.data`.
+- **After a restart**: the issue is not persistent, so the registry keeps only an inactive record. A heater still failing gets the repair again.
 
 ## Schedule keeper
 

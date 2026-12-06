@@ -266,7 +266,6 @@ class FakeScanner:
         self.slots = slots
         self.free: int | None = slots
         self.allocated: list[str] = []
-        self.discovered_device_timestamps: dict[str, float] = {}
         self.connector = SimpleNamespace(
             client=lambda device, **kwargs: FakeClient(proxy, device, **kwargs)
         )
@@ -728,13 +727,9 @@ class FakeBluetooth:
         async_scanner_devices_by_address reads), then the manager runs the
         per-advertisement callbacks before updating its own history.
         """
-        from custom_components.dimplex_ble import stall
-
         for proxy in self.proxies:
             if proxy.source == source:
                 proxy.sees_heater = True
-                # habluetooth's per-scanner history of the last sighting
-                proxy.scanner.discovered_device_timestamps[address] = stall.monotonic()
         for callback, registered in list(self.callbacks):
             if registered == address:
                 callback(SimpleNamespace(source=source, address=address))
