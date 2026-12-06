@@ -9,9 +9,6 @@ esphome:
 esp32_ble:
   io_capability: keyboard_only # the heater shows the PIN; the proxy types it
   max_connections: 4 # 3 proxy slots + this ble_client
-  # Give up a connect before Home Assistant does (20 s, CONNECT_TIMEOUT), so a
-  # connect the integration abandons never keeps a slot busy afterwards.
-  connection_timeout: 15s
 
 # Firmware uploads must use the API key: a plaintext upload could replace the
 # firmware and capture the PINs. ota_esphome is the stock proxy's OTA.
