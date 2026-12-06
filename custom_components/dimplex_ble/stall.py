@@ -55,7 +55,8 @@ def async_poll_failed(
     proxy as unavailable: that is a proxy problem, so the repair goes and the
     time starts again once the proxy is back. A heater another scanner still hears is
     advertising, so no proxy holds a link to it: the pinned proxy cannot reach
-    it, and the repair says to move the heater instead (Codex review).
+    it, and the repair says to move the heater instead, if Reconfigure could
+    offer one of those proxies (Codex review).
     """
     since = _failing_since(hass)
     if not responder.is_available(hass, source):
@@ -65,10 +66,14 @@ def async_poll_failed(
     now = dt_util.utcnow()
     if now - since.setdefault(entry_id, now) < STALL_AFTER:
         return
+    # Only a proxy Reconfigure offers counts: connectable, with the responder,
+    # API connected. habluetooth drops connectable sightings after ~195 s.
     heard_elsewhere = any(
-        seen.scanner.source != source
+        (other := seen.scanner.source) != source
+        and responder.has_responder(hass, other)
+        and responder.is_available(hass, other)
         for seen in bluetooth.async_scanner_devices_by_address(
-            hass, address, connectable=False
+            hass, address, connectable=True
         )
     )
     key = "heater_out_of_reach" if heard_elsewhere else "heater_stalled"
