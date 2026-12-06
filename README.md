@@ -5,7 +5,7 @@ Control Dimplex PLXE panel heaters from Home Assistant over Bluetooth, without t
 Each heater connects through an ESPHome Bluetooth proxy. From Home Assistant you set the temperature, the mode and the timer programmes, and you start Away or Boost. The heater's settings show up as entities. Control stays local. The integration contacts Dimplex only if you sign in, to check for and download firmware updates. This integration is unofficial.
 
 > [!WARNING]
-> A heater's Bluetooth can stop working until you switch the heater off and on at its isolator switch, circuit breaker or fuse. Every heater we tested did this at least once. While Bluetooth is stopped, Home Assistant can't read or change the heater. Put your heating times into the heater's own timer programmes: the heater keeps running them without Bluetooth.
+> A heater can stop answering over Bluetooth. Every heater we tested did this at least once, most often because its proxy still held an old connection to it; restarting the proxy, and otherwise switching the heater off and on, brought it back. While it doesn't answer, Home Assistant can't read or change the heater. Put your heating times into the heater's own timer programmes: the heater keeps running them without Bluetooth.
 
 - [Supported heaters](#supported-heaters)
 - [What you need](#what-you-need)
@@ -194,7 +194,7 @@ Setting the return time starts Away. At that time the heater goes back to its pr
 
 ## Known limitations
 
-- **Bluetooth can stop.** After an unexpected disconnect, a heater's Bluetooth can stop until you power-cycle it. Home Assistant shows the repair **Heater stopped responding**.
+- **A heater can stop answering.** Home Assistant then shows the repair **Heater stopped responding**. Follow [Troubleshooting](docs/user/troubleshooting.md#heater-stopped-responding): check the proxy first, power-cycle the heater last.
 - **Plan at most 2 heaters per proxy.** An ESP32-S3 proxy refuses a third connection while two are open ([esphome/esphome#22859](https://github.com/esphome/esphome/issues/22859)). The integration therefore opens at most 2 connections per proxy, and a third heater waits its turn instead. More heaters per proxy are still being tested, including after a Home Assistant restart, when every heater connects at once.
 - **One connection at a time.** While a phone app is connected, Home Assistant can't reach the heater.
 - **The pairing belongs to the proxy.** Moving a heater to a proxy it isn't paired with needs the PIN again.
