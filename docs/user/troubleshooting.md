@@ -20,31 +20,32 @@ The heater must be heard by a proxy running the PIN responder.
 The connection didn't reach the PIN request. Check, in order:
 
 - **Proxy offline**: the proxy is online under **ESPHome**
-- **Proxy busy**: choose another proxy, especially one not tagged **⚠ already serves 2 heaters** or **⚠ full**
+- **Proxy full**: choose another proxy, especially one not tagged **⚠ full** or **⚠ weak signal**
 - **Another heater pairing**: wait until it finishes
 - **PIN gone before you typed it**: choose **Show PIN again**
 - **Wrong PIN**: type it again from the display; it's the same every time
 
 ## Heater stopped responding
 
-This repair appears when no proxy heard the heater for 60 seconds while its proxy stayed online, after a connection ended unexpectedly or the proxy stopped hearing the heater. On the tested heaters this meant either that the heater's Bluetooth had stopped, which only a power cycle restarts, or that its proxy held a connection it had lost track of. First check that other Bluetooth devices on the same proxy still report.
+This repair appears when Home Assistant hasn't reached the heater for 5 minutes while its proxy stayed online. It disappears as soon as the heater answers again.
 
-Update the proxy to the latest [responder package](bluetooth-proxy.md#install-the-proxy-firmware) first: it lets Home Assistant drop a connection the proxy lost track of, which silences a heater just like a stalled radio. If the repair persists, reboot the heater's proxy before you power-cycle the heater: a proxy that holds a leaked connection keeps the heater silent until it restarts.
+On the tested heaters the cause was almost always the proxy: it still held an old Bluetooth connection to the heater, and the heater accepts only one connection at a time. The heater then stops advertising, so no phone app finds it either.
 
-1. Switch the heater off at its isolator switch, or at the circuit breaker or fuse, for at least 5 seconds.
-2. Switch it on. Home Assistant reconnects without a PIN and clears the repair once it hears the heater.
+1. Update the proxy to the latest [responder package](bluetooth-proxy.md#install-the-proxy-firmware): it lets Home Assistant drop such a connection by itself.
+2. Restart the proxy: unplug it, wait 5 seconds and plug it in again.
+3. If the heater still doesn't answer after 5 minutes, switch it off at its isolator switch, or at the circuit breaker or fuse, for at least 5 seconds, then on again. Home Assistant reconnects without a PIN.
 
-No phone app can reach a stalled heater either.
+A phone app connected to the heater blocks it the same way: close the app.
 
 ## A heater is unavailable
 
 An unavailable heater isn't a PIN problem: Home Assistant keeps retrying. It asks for the PIN only when the heater asks for one that Home Assistant can't answer: the saved PIN was rejected, or the entry has none because the proxy was already paired with the heater.
 
 1. If every heater on the same proxy is unavailable, check the proxy: is it online, and does it still report other Bluetooth devices?
-2. If only this heater is unavailable right after a restart, count the heaters on its proxy. With 3 or more, move one with **Reconfigure**.
+2. If only this heater is unavailable, check its signal: **Reconfigure** lists the proxies that hear it. If its proxy is tagged **⚠ weak signal**, move the heater to a nearer proxy, or the proxy nearer the heater.
 3. Close any phone app connected to the heater.
 4. Scan near the heater with a phone Bluetooth app: it should list `AMxxxx` while Home Assistant isn't connected.
-5. If no scanner hears the heater, power-cycle it as described above.
+5. If no scanner hears the heater, restart its proxy, then power-cycle the heater if needed, as described above.
 
 ## A firmware update stopped
 

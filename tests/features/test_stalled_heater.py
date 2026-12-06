@@ -1,0 +1,169 @@
+"""The stopped-responding repair, against stateful fakes.
+
+A link the proxy leaked keeps the heater connected to the proxy: the heater
+stops advertising and every poll fails until the proxy restarts. After five
+minutes of failed polls Home Assistant shows a repair that asks for a proxy
+restart; the next successful poll removes it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+
+import pytest
+from fakes.heater import ADDRESS, FakeHeater
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers import issue_registry as ir
+from steps import given_paired_heater, given_proxy, when_time_passes
+
+from custom_components.dimplex_ble import async_remove_entry
+from custom_components.dimplex_ble.const import DOMAIN
+
+pytestmark = pytest.mark.usefixtures("skip_dependencies")
+
+
+def stall_repair(hass) -> ir.IssueEntry | None:
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    return ir.async_get(hass).async_get_issue(
+        DOMAIN, f"heater_stalled_{entry.entry_id}"
+    )
+
+
+async def when_polls_pass(hass, freezer, polls: int) -> None:
+    for _ in range(polls):
+        await when_time_passes(hass, freezer, seconds=61)
+
+
+async def given_a_leaked_link(hass, fake_bt):
+    """A paired heater whose link the proxy leaked; the proxy cannot drop it."""
+    proxy = given_proxy(fake_bt, force_disconnect=False)
+    heater = FakeHeater(ADDRESS)
+    await given_paired_heater(hass, fake_bt, proxy, heater)
+    proxy.leak_link(heater.address)
+    return proxy, heater
+
+
+async def test_given_a_leaked_link_when_polls_fail_for_5_minutes_then_the_repair_asks_for_a_proxy_restart(
+    hass, fake_bt, freezer, caplog
+) -> None:
+    caplog.set_level(logging.WARNING, "custom_components.dimplex_ble")
+    proxy, _ = await given_a_leaked_link(hass, fake_bt)
+
+    await when_polls_pass(hass, freezer, 5)  # 4 minutes after the first failure
+    assert stall_repair(hass) is None
+
+    await when_polls_pass(hass, freezer, 2)
+    repair = stall_repair(hass)
+    assert repair is not None
+    assert repair.translation_key == "heater_stalled"
+    assert repair.severity is ir.IssueSeverity.WARNING
+    assert not repair.is_fixable
+    assert repair.translation_placeholders == {
+        "name": "Dimplex Heater AM6532",
+        "proxy": proxy.source,
+    }
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and r.name.startswith("custom_components")
+    ]
+    assert len(warnings) == 1
+    assert "restart proxy" in warnings[0].getMessage()
+
+
+async def test_given_the_repair_when_the_proxy_restarts_then_the_next_poll_removes_it(
+    hass, fake_bt, freezer, caplog
+) -> None:
+    proxy, _ = await given_a_leaked_link(hass, fake_bt)
+    await when_polls_pass(hass, freezer, 7)
+    assert stall_repair(hass) is not None
+    caplog.set_level(logging.INFO, "custom_components.dimplex_ble")
+
+    proxy.restart()
+    await when_polls_pass(hass, freezer, 1)
+
+    assert stall_repair(hass) is None
+    assert any("answers again" in r.getMessage() for r in caplog.records)
+
+
+async def test_given_failed_polls_when_one_poll_succeeds_then_the_5_minutes_start_again(
+    hass, fake_bt, freezer
+) -> None:
+    proxy, heater = await given_a_leaked_link(hass, fake_bt)
+    await when_polls_pass(hass, freezer, 4)
+
+    proxy.restart()
+    await when_polls_pass(hass, freezer, 1)
+    proxy.leak_link(heater.address)
+    await when_polls_pass(hass, freezer, 5)
+
+    assert stall_repair(hass) is None
+
+
+async def test_given_the_proxy_offline_when_polls_fail_then_no_repair_until_5_minutes_after_it_is_back(
+    hass, fake_bt, freezer
+) -> None:
+    proxy, _ = await given_a_leaked_link(hass, fake_bt)
+    proxy.runtime.available = False  # Home Assistant shows the proxy unavailable
+
+    await when_polls_pass(hass, freezer, 10)
+    assert stall_repair(hass) is None
+
+    proxy.runtime.available = True
+    await when_polls_pass(hass, freezer, 5)
+    assert stall_repair(hass) is None
+    await when_polls_pass(hass, freezer, 1)
+    assert stall_repair(hass) is not None
+
+
+async def test_given_a_heater_failing_since_start_up_when_setup_retries_for_5_minutes_then_the_repair_appears(
+    hass, fake_bt, freezer
+) -> None:
+    """Every setup retry builds a new coordinator; the failure start survives."""
+    proxy = given_proxy(fake_bt, force_disconnect=False)
+    heater = FakeHeater(ADDRESS)
+    proxy.add_heater(heater)
+    proxy.bond_with(heater)
+    proxy.leak_link(heater.address)
+
+    await given_paired_heater(hass, fake_bt, proxy, heater, loads=False)
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+    await when_polls_pass(hass, freezer, 4)
+    assert stall_repair(hass) is None
+    await when_polls_pass(hass, freezer, 3)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert stall_repair(hass) is not None
+
+
+async def test_given_a_repair_left_inactive_by_a_restart_when_polls_still_fail_then_it_appears_again(
+    hass, fake_bt, freezer
+) -> None:
+    """The repair is not persistent: after a restart only an inactive record remains."""
+    await given_a_leaked_link(hass, fake_bt)
+    await when_polls_pass(hass, freezer, 7)
+    registry = ir.async_get(hass)
+    repair = stall_repair(hass)
+    key = (DOMAIN, repair.issue_id)
+    registry.issues[key] = dataclasses.replace(repair, active=False)
+
+    await when_polls_pass(hass, freezer, 1)
+
+    assert stall_repair(hass).active
+
+
+async def test_given_the_repair_when_the_entry_is_removed_then_the_repair_goes_too(
+    hass, fake_bt, freezer
+) -> None:
+    await given_a_leaked_link(hass, fake_bt)
+    await when_polls_pass(hass, freezer, 7)
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+    await async_remove_entry(hass, entry)
+
+    assert stall_repair(hass) is None
+    assert entry.entry_id not in hass.data[f"{DOMAIN}_failing_since"]

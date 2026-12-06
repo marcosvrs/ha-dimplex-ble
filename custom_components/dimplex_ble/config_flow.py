@@ -69,11 +69,11 @@ ADVERTISEMENT_WAIT = 30
 DISCOVERY_WINDOW = 5
 
 
-# A proxy already holding this many connections often refuses the uncached
-# connect that commissioning always makes, and a third heater on it is refused
-# after every Home Assistant restart: the ESP32 controller answers "Rejected:
-# Resources" (RC-4, esphome/esphome#22859; hardware 2026-11-24, 4/4 refusals).
-BUSY_CONNECTIONS = 2
+# Below this signal the benchmark saw lost pairings and failed connects on a
+# classic ESP32 (proxy-capacity-benchmark.md, 2026-12-05: -86 to -95 dBm).
+# The number of heaters is no limit: the link lease keeps each proxy at two
+# links and queues the rest.
+WEAK_SIGNAL_DBM = -85
 # ESPHome reports 0 or -127 dBm when it has no real reading.
 _NO_RSSI = (0, -127)
 # habluetooth names a remote scanner "<name> (<source MAC>)".
@@ -94,7 +94,7 @@ class _Candidate:
     Slots come from bleak-esphome's ``scanner.get_allocations()`` (slots,
     free, allocated = addresses connected through the proxy right now). Every
     heater pinned to the proxy connects to it on each update, so pinned heaters
-    count even while disconnected.
+    count even while disconnected; ``connections`` is the larger of the two.
     """
 
     source: str
@@ -109,28 +109,38 @@ class _Candidate:
         return self.free is not None and self.free <= 0
 
     @property
-    def busy(self) -> bool:
-        return self.full or self.connections >= BUSY_CONNECTIONS
+    def signal(self) -> int:
+        """0 good, 1 weak, 2 no reading."""
+        if self.rssi is None:
+            return 2
+        return 1 if self.rssi < WEAK_SIGNAL_DBM else 0
 
     @property
     def tier(self) -> int:
-        """0 free and quiet, 1 free but busy, 2 slots unknown, 3 full."""
+        """0 a free slot, 1 slots unknown, 2 full."""
         if self.free is None:
-            return 2
-        if self.full:
-            return 3
-        return 0 if self.connections < BUSY_CONNECTIONS else 1
+            return 1
+        return 2 if self.full else 0
 
-    def sort_key(self) -> tuple[int, bool, int, str, str]:
+    def sort_key(self) -> tuple[int, bool, int, int, int, str, str]:
+        """Free slot, current proxy, good signal, fewer heaters, stronger signal."""
         rssi = -1000 if self.rssi is None else self.rssi
-        return (self.tier, not self.current, -rssi, self.name, self.source)
+        return (
+            self.tier,
+            not self.current,
+            self.signal,
+            self.connections,
+            -rssi,
+            self.name,
+            self.source,
+        )
 
     def label(self, *, recommended: bool) -> str:
         """The proxy's name and at most one short tag; README explains them."""
         if self.full:
             tag = "⚠ full"
-        elif self.connections >= BUSY_CONNECTIONS:
-            tag = f"⚠ already serves {BUSY_CONNECTIONS} heaters"
+        elif self.signal == 1:
+            tag = "⚠ weak signal"
         elif self.current:
             tag = "current"
         elif recommended:
@@ -155,9 +165,9 @@ class _ProxySurvey:
         ]
 
     @property
-    def all_busy(self) -> bool:
-        """Every proxy is full or already holds two connections."""
-        return bool(self.candidates) and all(c.busy for c in self.candidates)
+    def all_full(self) -> bool:
+        """Every proxy has all its connection slots in use."""
+        return bool(self.candidates) and all(c.full for c in self.candidates)
 
     @property
     def notes(self) -> str:
@@ -174,7 +184,7 @@ def _survey_proxies(
     current: str | None = None,
     entry_id: str | None = None,
 ) -> _ProxySurvey:
-    """Rank the proxies that hear the heater: free and quiet, then signal."""
+    """Rank the proxies that hear the heater (``_Candidate.sort_key``)."""
     own = address.upper()
     # Other heaters pinned to a proxy connect through it on every update; this
     # heater's own entry is excluded because a repair has just released it.
@@ -565,7 +575,7 @@ class DimplexBleConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id=step_id,
             data_schema=probatio.Schema(schema),
             description_placeholders=placeholders,
-            errors={"base": "proxies_busy"} if survey.all_busy else {},
+            errors={"base": "proxies_full"} if survey.all_full else {},
         )
 
     async def _async_wait_for_proxy(self, address: str) -> None:

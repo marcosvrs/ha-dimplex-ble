@@ -67,7 +67,6 @@ class FakeLink:
         self.source = PROXY
         self.sync_clock = True
         self.clock_offset_s = None
-        self.on_link_lost = None
         self.snapshot = snapshot()
         self.settings: dict = {}
         self.schedules: dict = {}

@@ -516,8 +516,10 @@ def offered(result) -> list[tuple[str, str]]:
     return [(o["value"], o["label"]) for o in options]
 
 
-async def test_proxy_choice_recommends_a_free_quiet_proxy(hass, fake_bt) -> None:
-    """Free and quiet beats a stronger but loaded proxy; full ones go last."""
+async def test_proxy_choice_recommends_a_free_proxy_with_fewer_heaters(
+    hass, fake_bt
+) -> None:
+    """With a good signal on both, fewer heaters beats a stronger signal; full go last."""
     quiet = fake_bt.add(
         named(
             "AA:00:00:00:00:01",
@@ -552,7 +554,7 @@ async def test_proxy_choice_recommends_a_free_quiet_proxy(hass, fake_bt) -> None
     # Friendly names and one short tag; never a MAC address or dBm.
     assert offered(result) == [
         (quiet.source, "Hall · Recommended"),
-        (loaded.source, "Bedroom · ⚠ already serves 2 heaters"),
+        (loaded.source, "Bedroom"),
         (unknown.source, "Garage"),
         (full.source, "Office · ⚠ full"),
     ]
@@ -575,11 +577,12 @@ async def test_full_proxy_is_never_the_default_when_another_has_room(
 
     result = await proxy_form(hass)
 
-    assert [value for value, _ in offered(result)] == [busy.source, full.source]
+    assert offered(result) == [
+        (busy.source, "Hall · ⚠ weak signal"),
+        (full.source, "Office · ⚠ full"),
+    ]
     assert result["data_schema"]({})[CONF_PROXY_SOURCE] == busy.source
-    assert offered(result)[1][1] == "Office · ⚠ full"
-    # Every proxy is full or busy: still selectable, with a form-level warning.
-    assert result["errors"] == {"base": "proxies_busy"}
+    assert result["errors"] == {}
     hass.config_entries.flow.async_abort(result["flow_id"])
 
 
@@ -589,12 +592,10 @@ async def test_full_proxy_is_never_the_default_when_another_has_room(
         (-127, [], "Hall · Recommended", {}),
         (0, [], "Hall · Recommended", {}),
         (None, [], "Hall · Recommended", {}),
-        (
-            -60,
-            ["1", "2"],
-            "Hall · ⚠ already serves 2 heaters",
-            {"base": "proxies_busy"},
-        ),
+        (-60, ["1", "2"], "Hall · Recommended", {}),
+        (-90, [], "Hall · ⚠ weak signal", {}),
+        # Every proxy is full: still selectable, with a form-level warning.
+        (-60, ["1", "2", "3"], "Hall · ⚠ full", {"base": "proxies_full"}),
     ],
 )
 async def test_single_proxy_is_preselected_with_its_warnings(
@@ -630,9 +631,9 @@ async def test_equal_proxies_are_ordered_by_name(hass, fake_bt) -> None:
 async def test_heaters_pinned_to_a_proxy_count_as_its_connections(
     hass, fake_bt
 ) -> None:
-    """Persistent heater links hold a slot even while momentarily dropped."""
+    """A pinned heater connects on every poll, connected right now or not."""
     pinned = fake_bt.add(named("AA:00:00:00:00:01", "Hall", rssi=-40))
-    other = fake_bt.add(named("AA:00:00:00:00:02", "Bedroom", rssi=-90))
+    other = fake_bt.add(named("AA:00:00:00:00:02", "Bedroom", rssi=-70))
     for index, disabled in enumerate((None, None, ConfigEntryDisabler.USER)):
         MockConfigEntry(
             domain=DOMAIN,
@@ -647,8 +648,10 @@ async def test_heaters_pinned_to_a_proxy_count_as_its_connections(
 
     result = await proxy_form(hass)
 
-    assert [value for value, _ in offered(result)] == [other.source, pinned.source]
-    assert offered(result)[1][1] == "Hall · ⚠ already serves 2 heaters"
+    assert offered(result) == [
+        (other.source, "Bedroom · Recommended"),
+        (pinned.source, "Hall"),
+    ]
     assert result["errors"] == {}
     hass.config_entries.flow.async_abort(result["flow_id"])
 
@@ -1075,7 +1078,7 @@ async def test_proxy_labels_use_the_device_name_never_the_mac(hass, fake_bt) -> 
     ("free", "allocated", "current", "recommended", "label"),
     [
         (0, ["1", "2", "3"], True, True, "Hall · ⚠ full"),
-        (1, ["1", "2"], True, True, "Hall · ⚠ already serves 2 heaters"),
+        (1, ["1", "2"], True, True, "Hall · current"),
         (2, ["1"], True, True, "Hall · current"),
         (2, ["1"], False, True, "Hall · Recommended"),
         (None, [], False, False, "Hall"),
@@ -1093,6 +1096,24 @@ def test_proxy_label_shows_at_most_one_tag_by_priority(
         current=current,
     )
     assert candidate.label(recommended=recommended) == label
+
+
+@pytest.mark.parametrize(
+    ("rssi", "free", "label"),
+    [
+        (-86, 0, "Hall · ⚠ full"),
+        (-86, 2, "Hall · ⚠ weak signal"),
+        (-85, 2, "Hall · current"),
+        (None, 2, "Hall · current"),
+    ],
+)
+def test_a_weak_signal_tag_ranks_below_full_and_above_current(
+    rssi, free, label
+) -> None:
+    candidate = config_flow._Candidate(
+        source=PROXY, name="Hall", rssi=rssi, free=free, connections=0, current=True
+    )
+    assert candidate.label(recommended=True) == label
 
 
 async def test_a_scanner_without_esphome_entry_has_no_device_name(
@@ -1631,7 +1652,7 @@ async def test_a_proxy_without_a_signal_reading_ranks_below_a_weak_one(
 
     assert [label for _, label in offered(result)] == [
         "Charlie · Recommended",
-        "Bravo",
+        "Bravo · ⚠ weak signal",
         "Alpha",
     ]
     hass.config_entries.flow.async_abort(result["flow_id"])

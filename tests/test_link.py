@@ -745,35 +745,9 @@ async def test_heaters_on_different_proxies_pair_at_the_same_time(
     await first
 
 
-async def test_a_held_link_lost_by_the_heater_is_reported_with_its_scanner(
+async def test_a_held_link_lost_by_the_heater_is_dropped_and_noted(
     hass, fake_bt
 ) -> None:
-    proxy = fake_bt.add()
-    link = make_link(hass)
-    lost: list = []
-    link.on_link_lost = lost.append
-    await link.async_pair(int(PIN))
-
-    proxy.clients[-1].is_connected = False
-    proxy.clients[-1].disconnected_callback()
-
-    assert lost == [proxy.scanner]
-    assert ADDRESS in hass.data[DOMAIN]["link_down"]
-
-
-async def test_a_released_link_going_down_is_not_a_loss(hass, fake_bt) -> None:
-    proxy = fake_bt.add()
-    link = make_link(hass)
-    lost: list = []
-    link.on_link_lost = lost.append
-    await link.async_snapshot()
-
-    proxy.clients[-1].disconnected_callback()
-
-    assert lost == []
-
-
-async def test_a_held_link_lost_without_a_listener_is_harmless(hass, fake_bt) -> None:
     proxy = fake_bt.add()
     link = make_link(hass)
     await link.async_pair(int(PIN))
@@ -782,6 +756,7 @@ async def test_a_held_link_lost_without_a_listener_is_harmless(hass, fake_bt) ->
     proxy.clients[-1].disconnected_callback()
 
     assert not link.connected
+    assert ADDRESS in hass.data[DOMAIN]["link_down"]
 
 
 async def test_connect_pair_responder_and_disconnect_tasks_are_named_after_the_heater(
