@@ -52,14 +52,15 @@ def async_poll_failed(
     """Count a failed poll; raise the repair once the failures last long enough.
 
     While the pinned proxy's API is down, Home Assistant already shows the
-    proxy as unavailable: that is a proxy problem, and the time starts again
-    once the proxy is back. A heater another scanner still hears is
+    proxy as unavailable: that is a proxy problem, so the repair goes and the
+    time starts again once the proxy is back. A heater another scanner still hears is
     advertising, so no proxy holds a link to it: the pinned proxy cannot reach
     it, and the repair says to move the heater instead (Codex review).
     """
     since = _failing_since(hass)
     if not responder.is_available(hass, source):
-        since.pop(entry_id, None)
+        # Home Assistant shows the proxy unavailable: its advice would be wrong.
+        async_forget(hass, entry_id)
         return
     now = dt_util.utcnow()
     if now - since.setdefault(entry_id, now) < STALL_AFTER:

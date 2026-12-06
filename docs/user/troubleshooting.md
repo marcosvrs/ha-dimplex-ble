@@ -27,13 +27,14 @@ The connection didn't reach the PIN request. Check, in order:
 
 ## Heater stopped responding
 
-This repair appears when Home Assistant hasn't reached the heater for 5 minutes while its proxy stayed online. It disappears as soon as the heater answers again.
+This repair appears when Home Assistant hasn't reached the heater for 5 minutes while its proxy stayed online. It disappears as soon as the heater answers again. If other proxies still hear the heater, the repair says **out of reach of its proxy** instead: move the heater with **Reconfigure**, or the proxy nearer the heater.
 
-On the tested heaters the cause was almost always the proxy: it still held an old Bluetooth connection to the heater, and the heater accepts only one connection at a time. The heater then stops advertising, so no phone app finds it either.
+When no proxy hears the heater, the heater may be switched off or out of range, or its Bluetooth stopped. On the tested heaters the most common cause was the proxy: it still held an old Bluetooth connection to the heater, and the heater accepts only one connection at a time. The heater then stops advertising, so no phone app finds it either.
 
-1. Update the proxy to the latest [responder package](bluetooth-proxy.md#install-the-proxy-firmware): it lets Home Assistant drop such a connection by itself.
-2. Restart the proxy: unplug it, wait 5 seconds and plug it in again.
-3. If the heater still doesn't answer after 5 minutes, switch it off at its isolator switch, or at the circuit breaker or fuse, for at least 5 seconds, then on again. Home Assistant reconnects without a PIN.
+1. Check that the heater is switched on.
+2. Update the proxy to the latest [responder package](bluetooth-proxy.md#install-the-proxy-firmware): it lets Home Assistant drop such a connection by itself.
+3. If the repair stays, restart the proxy: unplug it, wait 5 seconds and plug it in again.
+4. If the heater still doesn't answer after 5 minutes, switch it off at its isolator switch, or at the circuit breaker or fuse, for at least 5 seconds, then on again. Home Assistant reconnects without a PIN.
 
 A phone app connected to the heater blocks it the same way: close the app.
 

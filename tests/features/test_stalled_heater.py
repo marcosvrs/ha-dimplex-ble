@@ -225,3 +225,29 @@ async def test_given_failed_polls_when_the_heater_asks_for_a_pin_then_it_counts_
 
     assert entry.entry_id not in hass.data[f"{DOMAIN}_failing_since"]
     assert stall_repair(hass) is None
+
+
+async def test_given_the_repair_when_the_proxy_goes_offline_then_the_repair_goes(
+    hass, fake_bt, freezer
+) -> None:
+    proxy, _ = await given_a_leaked_link(hass, fake_bt)
+    await when_polls_pass(hass, freezer, 7)
+    assert stall_repair(hass) is not None
+
+    proxy.runtime.available = False
+    await when_polls_pass(hass, freezer, 1)
+
+    assert stall_repair(hass) is None
+
+
+async def test_given_a_heater_no_proxy_hears_when_polls_fail_for_5_minutes_then_the_repair_appears(
+    hass, fake_bt, freezer
+) -> None:
+    """Out of range of every proxy, switched off, or a leaked link: one repair."""
+    proxy = given_proxy(fake_bt)
+    await given_paired_heater(hass, fake_bt, proxy, FakeHeater(ADDRESS))
+    proxy.sees_heater = False
+
+    await when_polls_pass(hass, freezer, 7)
+
+    assert stall_repair(hass).translation_key == "heater_stalled"
