@@ -123,6 +123,11 @@ def _code_strings() -> set[str]:
 
 @pytest.mark.parametrize("section", ["exceptions", "issues"])
 def test_every_exception_and_issue_text_is_used(section: str) -> None:
-    """The reverse check: a text no code raises is dead."""
+    """The reverse check: a text no code mentions is dead.
+
+    It looks for the key as a string literal, so it catches a key nothing
+    names, not one named only for another purpose. Keys chosen through a
+    variable (stall.py) are why it does not look at translation_key= alone.
+    """
     strings = _code_strings()
     assert [key for key in STRINGS[section] if key not in strings] == []

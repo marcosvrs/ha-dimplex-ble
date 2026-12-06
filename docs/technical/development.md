@@ -133,7 +133,7 @@ Older tests cover one module or rule each, many of them on internals:
 
 ### The fake proxy and client
 
-The fakes live in [`tests/fakes/`](../../tests/fakes/): `heater.py` models one heater's GATT contract, pairing and bonds; `proxy.py` the proxy, its scanner, clients and Home Assistant's Bluetooth functions; `gatt.py` bleak's characteristics and the default values. [`tests/conftest.py`](../../tests/conftest.py) re-exports them and provides the `fake_bt` fixture. Behaviour scenarios touch them only through the given/when/then steps in [`tests/steps.py`](../../tests/steps.py). The classes model each seam the integration touches:
+The fakes live in [`tests/fakes/`](../../tests/fakes/): `heater.py` models one heater's GATT contract, pairing and bonds; `proxy.py` the proxy, its scanner, clients and Home Assistant's Bluetooth functions; `gatt.py` bleak's characteristics and the default values. [`tests/conftest.py`](../../tests/conftest.py) re-exports them and provides the `fake_bt` fixture. Behaviour scenarios reach Home Assistant through the given/when/then steps in [`tests/steps.py`](../../tests/steps.py), and set or read the fakes' state directly, for example a proxy's failure settings or a heater's bonds. The classes model each seam the integration touches:
 
 - **`FakeBluetooth`** (fixture `fake_bt`): patches scanner lookup, device lookup, advertisement callbacks and the loaded ESPHome entries; `add()` adds a proxy, `advertise()` plays one advertisement and `passkey_request()` fires the firmware's event
 - **`FakeProxy`**: one proxy with its runtime data, scanner, application programming interface (API) client and heater state; attributes such as `connect_error`, `pair_errors`, `read_error`, `pair_gate` and `sees_heater` inject failures and delays
