@@ -56,6 +56,7 @@ Each Python module in `custom_components/dimplex_ble` has one job:
 - **`config_flow.py`**: commissioning, reauthentication, reconfiguration, the proxy survey and the Dimplex options flow
 - **`const.py`**: domain, configuration keys, intervals, platforms and the fixed entity `unique_id` suffixes
 - **`coordinator.py`**: the per-heater `DataUpdateCoordinator`, slow reads, write paths and failure mapping
+- **`schedules.py`**: `TimerProgrammes`, the coordinator's timer programmes: which records a poll reads, the weeks the calendars show, saving with readback, restoring and the flush of waiting changes
 - **`datetime.py`**: the Away return time
 - **`diagnostics.py`**: the redacted diagnostics export
 - **`discovery.py`**: recognizes panel heater advertisement names
@@ -327,7 +328,9 @@ On the bench, the stalls seen in production were links the proxy leaked: the hea
 - **Setup retries**: a heater that fails its first poll after a restart leaves its entry retrying setup, and each retry builds a new coordinator. The start of the failures therefore lives in `hass.data`.
 - **After a restart**: the issue is not persistent, so the registry keeps only an inactive record. A heater still failing gets the repair again.
 
-## Schedule keeper
+## Timer programmes and the schedule keeper
+
+`TimerProgrammes` in [`schedules.py`](../../custom_components/dimplex_ble/schedules.py) owns everything about the timer programmes for one heater, as `coordinator.timers`. The coordinator asks it which programme records the next poll reads, hands it what the poll read, and calls it after every successful poll so it can write the changes that waited for the heater. It saves and restores through the coordinator's `async_command`, so a failed save maps to the same Home Assistant errors as any other write.
 
 `ScheduleKeeper` in [`schedule_keeper.py`](../../custom_components/dimplex_ble/schedule_keeper.py) keeps a backup of each timer programme and the changes the heater has not received yet. Both live in one Home Assistant `Store` per entry (`dimplex_ble.<entry_id>.schedules`) and survive restarts.
 

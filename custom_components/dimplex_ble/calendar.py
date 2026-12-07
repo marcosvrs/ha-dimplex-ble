@@ -49,7 +49,7 @@ class DimplexScheduleCalendar(DimplexEntity, CalendarEntity):
     @property
     def available(self) -> bool:
         """Available once at least one day of the programme was read."""
-        week = self.coordinator.schedules.get(self._preset)
+        week = self.coordinator.timers.weeks.get(self._preset)
         return (
             super().available
             and week is not None
@@ -71,7 +71,7 @@ class DimplexScheduleCalendar(DimplexEntity, CalendarEntity):
         return self._events(start_date, end_date)
 
     def _events(self, start: datetime, end: datetime) -> list[CalendarEvent]:
-        week = self.coordinator.schedules.get(self._preset) or []
+        week = self.coordinator.timers.weeks.get(self._preset) or []
         if not week:
             return []
         zone = dt_util.get_default_time_zone()

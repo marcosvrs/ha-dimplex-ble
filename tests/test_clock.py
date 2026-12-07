@@ -161,22 +161,15 @@ async def test_an_unreadable_clock_is_skipped(hass, fake_bt) -> None:
 
 
 @pytest.mark.usefixtures("fixed_now")
-async def test_a_clock_failure_never_fails_the_poll(hass, fake_bt, monkeypatch) -> None:
-    with_clock(fake_bt.add())
-    read = link_module._read_optional
-
-    async def failing_clock(client, address):
-        if address == CLOCK:
-            raise BleakError("clock read failed")
-        return await read(client, address)
-
-    monkeypatch.setattr(link_module, "_read_optional", failing_clock)
+async def test_a_clock_failure_never_fails_the_poll(hass, fake_bt) -> None:
+    proxy = with_clock(fake_bt.add())
+    proxy.fail_read(CLOCK, BleakError("clock read failed"))
     coordinator = await setup(hass, make_entry(hass))
 
     assert coordinator.last_update_success
     assert coordinator.link.clock_offset_s is None
 
-    monkeypatch.setattr(link_module, "_read_optional", read)
+    proxy.heal_read(CLOCK)
     await coordinator.async_refresh()  # retried on the next operation
     assert coordinator.link.clock_offset_s == 0
 

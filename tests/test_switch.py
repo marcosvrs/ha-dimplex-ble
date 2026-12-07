@@ -4,9 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from conftest import pollable
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant.common import MockConfigEntry
+from test_entities import snapshot
 
 from custom_components.dimplex_ble.const import CONF_ADDRESS, CONF_PROXY_SOURCE, DOMAIN
 from custom_components.dimplex_ble.coordinator import DimplexCoordinator
@@ -62,7 +64,9 @@ def make_coordinator(
         title="Dimplex Heater 1",
         data={CONF_ADDRESS: ADDRESS, CONF_PROXY_SOURCE: PROXY},
     )
-    coordinator = DimplexCoordinator(hass, entry, _link(client))
+    link = _link(client)
+    pollable(link, snapshot())
+    coordinator = DimplexCoordinator(hass, entry, link)
     coordinator.data = SimpleNamespace(
         preemptive_heating=preemptive,
         open_window_detection=open_window,
@@ -127,7 +131,11 @@ async def test_sound_switch_writes_and_the_next_poll_reads_back(hass) -> None:
     coordinator = make_coordinator(
         hass, preemptive=False, sound=b"\x00\x00\x00", client=client
     )
-    coordinator._settings_due = False
+    await coordinator.async_refresh()  # reads the settings: none due any more
+    coordinator.link.polled.clear()
+    await coordinator.async_refresh()
+    assert coordinator.link.polled == [()]
+    coordinator.settings[SOUND] = b"\x00\x00\x00"
     entity = DimplexSoundSwitch(coordinator)
 
     await entity.async_turn_on()
@@ -139,17 +147,24 @@ async def test_sound_switch_writes_and_the_next_poll_reads_back(hass) -> None:
         (2, 0x0005, b"\x00\x00\x00"),
     ]
     coordinator.async_request_refresh.assert_not_awaited()
-    assert coordinator._settings_due  # confirmed by the next poll
     assert coordinator.settings.get(SOUND) == b"\x00\x00\x00"
+    coordinator.link.polled.clear()
+    await coordinator.async_refresh()  # confirms the write
+    assert [SOUND in asked for asked in coordinator.link.polled] == [True]
 
 
-def test_settings_timer_marks_the_next_poll(hass) -> None:
+async def test_settings_timer_marks_the_next_poll(hass) -> None:
     coordinator = make_coordinator(hass, preemptive=False)
-    coordinator._settings_due = False
+    await coordinator.async_refresh()
+    coordinator.link.polled.clear()
+    await coordinator.async_refresh()
+    assert coordinator.link.polled == [()]  # not due: nothing slow is read
 
     coordinator.async_settings_due()
 
-    assert coordinator._settings_due
+    assert coordinator.link.polled == [()]  # marking reads nothing by itself
+    await coordinator.async_refresh()
+    assert SOUND in coordinator.link.polled[-1]
 
 
 def test_invalid_setting_reads_keep_the_last_value(hass) -> None:
@@ -324,12 +339,16 @@ async def test_setting_readback_failure_keeps_the_written_value(hass) -> None:
 async def test_per_poll_setting_write_is_read_back_by_the_next_poll(hass) -> None:
     client = SimpleNamespace(address=ADDRESS, async_write_raw=AsyncMock())
     coordinator = make_coordinator(hass, preemptive=False, client=client)
-    coordinator._settings_due = False
+    await coordinator.async_refresh()
+    coordinator.link.polled.clear()
+    await coordinator.async_refresh()
+    assert coordinator.link.polled == [()]  # not due before the write
 
     await DimplexSoundSwitch(coordinator).async_turn_on()
 
-    assert coordinator._settings_due is True
     assert coordinator.settings.get(SOUND) == b"\x01\x00\x00"
+    await coordinator.async_refresh()
+    assert SOUND in coordinator.link.polled[-1]
 
 
 def _advance_coordinator(hass, client, *, mode_hex, away=False, advance=False):

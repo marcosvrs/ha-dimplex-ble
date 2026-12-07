@@ -99,7 +99,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
             )
             for p in call.data["periods"]
         )
-        await coordinator.async_save_schedule(
+        await coordinator.timers.async_save(
             call.data["programme"],
             {DAYS.index(day): periods for day in call.data["days"]},
         )
@@ -107,16 +107,16 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def async_get_schedule(call: ServiceCall) -> ServiceResponse:
         """Return each programme as the heater holds it, waiting and backed up."""
         coordinator = _get_entry(call).runtime_data
-        keeper = coordinator.schedule_keeper
+        keeper = coordinator.timers.keeper
         wanted = call.data.get("programme")
-        read_at = coordinator.schedules_read_at
+        read_at = coordinator.timers.read_at
         return cast(
             ServiceResponse,
             {"read_at": read_at.isoformat() if read_at is not None else None}
             | {
                 preset: {
-                    "heater": _week_json(coordinator.schedules[preset])
-                    if preset in coordinator.schedules
+                    "heater": _week_json(coordinator.timers.weeks[preset])
+                    if preset in coordinator.timers.weeks
                     else None,
                     "pending": {
                         DAYS[day]: day_to_json(periods)
@@ -135,7 +135,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def async_restore_schedule(call: ServiceCall) -> None:
         """Write the backup copy back to the heater (queued if unreachable)."""
-        await _get_entry(call).runtime_data.async_restore_schedule(
+        await _get_entry(call).runtime_data.timers.async_restore(
             call.data.get("programme")
         )
 

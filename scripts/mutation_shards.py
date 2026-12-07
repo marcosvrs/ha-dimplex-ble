@@ -38,6 +38,7 @@ SHARDS: tuple[tuple[str, ...], ...] = (
             for module in (
                 "stall",
                 "schedule_keeper",
+                "schedules",
                 "protocol",
                 "climate",
                 "calendar",

@@ -17,7 +17,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
-from test_connection_mode import advance, kinds, make_entry, setup
+from test_connection_mode import SOUND_READ, advance, kinds, make_entry, setup
 
 from custom_components.dimplex_ble.const import (
     DOMAIN,
@@ -132,8 +132,12 @@ async def test_the_first_poll_reads_all_programmes(hass, fake_bt, freezer) -> No
     assert len(writes) == 21
     assert {w[0] for w in writes} == {0}  # select only, never save
     assert {w[1] for w in writes} == {1, 2, 3}
-    assert list(coordinator.schedules) == ["user_timer", "home_all_day", "out_all_day"]
-    assert coordinator.schedules["home_all_day"][6] == (
+    assert list(coordinator.timers.weeks) == [
+        "user_timer",
+        "home_all_day",
+        "out_all_day",
+    ]
+    assert coordinator.timers.weeks["home_all_day"][6] == (
         SchedulePeriod(time(8), time(21), 21),
     )
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
@@ -162,22 +166,27 @@ async def test_the_first_poll_reads_all_programmes(hass, fake_bt, freezer) -> No
 async def test_a_heater_without_schedules_reads_as_unknown_days(hass, fake_bt) -> None:
     fake_bt.add()
     coordinator = await setup(hass, make_entry(hass))
-    assert coordinator.schedules["user_timer"] == [None] * 7
+    assert coordinator.timers.weeks["user_timer"] == [None] * 7
 
 
 async def test_a_failed_schedule_read_keeps_the_last_schedules(hass, fake_bt) -> None:
     proxy = with_schedules(fake_bt.add())
     coordinator = await setup(hass, make_entry(hass))
-    before = coordinator.schedules
+    before = coordinator.timers.weeks
     proxy.events.clear()
 
-    coordinator.async_schedules_due()  # marks only: no traffic of its own
+    coordinator.timers.async_mark_due()  # marks only: no traffic of its own
     assert proxy.events == []
     proxy.read_error = HeaterUnavailableError("gone")
     await coordinator.async_refresh()
 
-    assert coordinator.schedules is before
-    assert coordinator._schedules_due  # read again by a later poll
+    assert coordinator.timers.weeks is before
+
+    # The next poll reads every programme again.
+    proxy.read_error = None
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    assert len(schedule_writes(proxy)) == 21
 
 
 async def test_per_poll_reads_schedules_inside_the_poll_connection(
@@ -190,7 +199,7 @@ async def test_per_poll_reads_schedules_inside_the_poll_connection(
 
     assert kinds(proxy.events).count("connect") == 1
     assert len(schedule_writes(proxy)) == 21
-    assert coordinator.schedules["user_timer"][0] is not None
+    assert coordinator.timers.weeks["user_timer"][0] is not None
 
     # Not due: the next poll reads only the snapshot.
     proxy.events.clear()
@@ -199,7 +208,7 @@ async def test_per_poll_reads_schedules_inside_the_poll_connection(
 
     # Due again: read inside the following poll, never in an extra connection.
     proxy.events.clear()
-    coordinator.async_schedules_due()
+    coordinator.timers.async_mark_due()
     assert proxy.events == []
     await advance(hass, 2 * UPDATE_INTERVAL.total_seconds() + 2)
     assert len(schedule_writes(proxy)) == 21
@@ -238,7 +247,7 @@ async def test_calendar_lists_periods_in_the_window(hass, fake_bt) -> None:
     coordinator = await setup(hass, make_entry(hass))
     zone = dt_util.get_default_time_zone()
     monday = datetime(2026, 11, 23, tzinfo=zone)  # a Monday
-    coordinator.schedules["user_timer"][0] = (
+    coordinator.timers.weeks["user_timer"][0] = (
         SchedulePeriod(time(5, 30), time(7, 30), 20),
         SchedulePeriod(time(16), time(17), 21),
     )
@@ -280,7 +289,7 @@ async def test_calendar_is_unavailable_until_a_day_was_read(hass, fake_bt) -> No
 
     assert entity.available is False
     assert entity.event is None
-    coordinator.schedules = {}
+    coordinator.timers.weeks = {}
     assert entity.available is False
     assert (
         await entity.async_get_events(
@@ -361,7 +370,7 @@ async def test_set_schedule_saves_each_day_and_reads_it_back(hass, fake_bt) -> N
         SchedulePeriod(time(6, 30), time(8), 20),
         SchedulePeriod(time(17), time(22), 21),
     )
-    week = coordinator.schedules["user_timer"]
+    week = coordinator.timers.weeks["user_timer"]
     assert week[0] == week[2] == expected
     assert week[1] == parse_schedule_day(record(3, 1, USER), 3, 1)  # untouched
 
@@ -373,7 +382,7 @@ async def test_set_schedule_without_periods_empties_the_days(hass, fake_bt) -> N
 
     await set_schedule(hass, entry, programme="home_all_day", days=["sun"], periods=[])
 
-    assert coordinator.schedules["home_all_day"][6] == ()
+    assert coordinator.timers.weeks["home_all_day"][6] == ()
     assert proxy.schedule[(2, 6)][3:] == bytes.fromhex("000000001500" * 4 + "00000000")
 
 
@@ -395,7 +404,7 @@ async def test_set_schedule_reports_a_day_the_heater_did_not_keep(
         )
     assert err.value.translation_key == "schedule_not_saved"
     # The calendar shows what the heater actually holds.
-    assert coordinator.schedules["out_all_day"][4] == parse_schedule_day(
+    assert coordinator.timers.weeks["out_all_day"][4] == parse_schedule_day(
         record(1, 4, OUT), 1, 4
     )
 
@@ -404,12 +413,12 @@ async def test_set_schedule_on_a_heater_without_schedules(hass, fake_bt) -> None
     proxy = with_schedules(fake_bt.add())
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
-    coordinator.schedules = {}
+    coordinator.timers.weeks = {}
 
     await set_schedule(hass, entry, programme="user_timer", days=["tue"], periods=[])
 
-    assert coordinator.schedules["user_timer"][1] == ()
-    assert coordinator.schedules["user_timer"][0] is None
+    assert coordinator.timers.weeks["user_timer"][1] == ()
+    assert coordinator.timers.weeks["user_timer"][0] is None
     assert proxy.schedule[(3, 1)][0] == 0
 
 
@@ -508,8 +517,8 @@ async def test_an_unreachable_heater_gets_the_change_later(hass, fake_bt) -> Non
         hass, entry, programme="user_timer", days=["mon", "wed"], periods=[PERIOD]
     )  # no error: the change is kept
 
-    keeper = coordinator.schedule_keeper
-    assert coordinator.schedules["user_timer"][0] == SAVED
+    keeper = coordinator.timers.keeper
+    assert coordinator.timers.weeks["user_timer"][0] == SAVED
     assert keeper.backup["user_timer"][0] == SAVED
     assert keeper.pending == {"user_timer": {2: SAVED}}
     assert pending_issue(hass, entry) is not None
@@ -536,7 +545,7 @@ async def test_a_link_error_on_the_first_day_queues_every_day(hass, fake_bt) -> 
         hass, entry, programme="home_all_day", days=["mon", "tue"], periods=[PERIOD]
     )
 
-    assert coordinator.schedule_keeper.pending == {"home_all_day": {0: SAVED, 1: SAVED}}
+    assert coordinator.timers.keeper.pending == {"home_all_day": {0: SAVED, 1: SAVED}}
 
 
 async def test_a_pending_change_survives_a_restart(hass, fake_bt, hass_storage) -> None:
@@ -555,7 +564,7 @@ async def test_a_pending_change_survives_a_restart(hass, fake_bt, hass_storage) 
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert proxy.schedule[(3, 4)][3:9] == bytes.fromhex("070009001500")
-    assert entry.runtime_data.schedule_keeper.pending == {}
+    assert entry.runtime_data.timers.keeper.pending == {}
     assert pending_issue(hass, entry) is None
 
 
@@ -563,20 +572,20 @@ async def test_a_refused_day_is_not_retried(hass, fake_bt) -> None:
     proxy = with_schedules(fake_bt.add())
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
-    coordinator.schedule_keeper.queue("user_timer", {1: SAVED})
+    coordinator.timers.keeper.queue("user_timer", {1: SAVED})
     proxy.saves_schedules = False  # the heater keeps its own record
 
     await coordinator.async_refresh()
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert coordinator.schedule_keeper.pending == {}
+    assert coordinator.timers.keeper.pending == {}
 
 
 async def test_the_backup_is_not_overwritten_by_a_reset_heater(hass, fake_bt) -> None:
     proxy = with_schedules(fake_bt.add())
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
-    keeper = coordinator.schedule_keeper
+    keeper = coordinator.timers.keeper
     assert keeper.backup["home_all_day"][0] == parse_schedule_day(
         record(2, 0, HOME), 2, 0
     )  # seeded from the first complete read
@@ -585,10 +594,10 @@ async def test_the_backup_is_not_overwritten_by_a_reset_heater(hass, fake_bt) ->
         hass, entry, programme="user_timer", days=["mon"], periods=[PERIOD]
     )
     proxy.schedule = defaults()  # the heater is reset to its factory programmes
-    coordinator.async_schedules_due()
+    coordinator.timers.async_mark_due()
     await coordinator.async_refresh()
 
-    assert coordinator.schedules["user_timer"][0] != SAVED  # the heater lost it
+    assert coordinator.timers.weeks["user_timer"][0] != SAVED  # the heater lost it
     assert keeper.backup["user_timer"][0] == SAVED  # the backup kept it
 
     await hass.services.async_call(
@@ -597,7 +606,7 @@ async def test_the_backup_is_not_overwritten_by_a_reset_heater(hass, fake_bt) ->
         {"device_id": device_id(hass, entry), "programme": "user_timer"},
         blocking=True,
     )
-    assert coordinator.schedules["user_timer"][0] == SAVED
+    assert coordinator.timers.weeks["user_timer"][0] == SAVED
 
 
 async def test_restore_without_a_backup_is_refused(hass, fake_bt) -> None:
@@ -633,7 +642,7 @@ async def test_get_schedule_returns_heater_pending_and_backup(hass, fake_bt) -> 
     with_schedules(fake_bt.add())
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
-    coordinator.schedule_keeper.queue("home_all_day", {6: SAVED})
+    coordinator.timers.keeper.queue("home_all_day", {6: SAVED})
 
     result = await hass.services.async_call(
         DOMAIN,
@@ -664,7 +673,7 @@ async def test_get_schedule_before_any_read(hass, fake_bt) -> None:
     fake_bt.add()
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
-    coordinator.schedules = {}
+    coordinator.timers.weeks = {}
 
     result = await hass.services.async_call(
         DOMAIN,
@@ -711,58 +720,52 @@ async def test_set_schedule_accepts_whole_degrees_as_floats(hass, fake_bt) -> No
         days=["mon"],
         periods=[{"start": "07:00", "end": "09:00", "temperature": 21.0}],
     )
-    assert coordinator.schedules["user_timer"][0][0].temperature_c == 21
+    assert coordinator.timers.weeks["user_timer"][0][0].temperature_c == 21
     assert proxy.schedule[(3, 0)][7] == 21
 
 
 async def test_a_failed_setting_read_does_not_starve_the_schedule_read(
-    hass, fake_bt, monkeypatch
+    hass, fake_bt
 ) -> None:
     """Codex review: a slow-setting GATT error must not hide the calendars."""
-    from custom_components.dimplex_ble import link as link_module
     from custom_components.dimplex_ble.protocol import SOUND
 
-    real = link_module._read_optional
-
-    async def read(client, address):
-        if address == SOUND:
-            raise BleakError("sound characteristic errored")
-        return await real(client, address)
-
-    monkeypatch.setattr(link_module, "_read_optional", read)
     proxy = with_schedules(fake_bt.add())
+    proxy.fail_read(SOUND, BleakError("sound characteristic errored"))
 
     coordinator = await setup(hass, make_entry(hass))
 
     # The failing setting never confirms, but the schedules still loaded.
     assert len(schedule_writes(proxy)) == 21
-    assert coordinator.schedules["user_timer"][0] is not None
-    assert coordinator._settings_due  # Sound retried next poll
-    assert not coordinator._schedules_due  # schedules are in hand
+    assert coordinator.timers.weeks["user_timer"][0] is not None
+
+    # Sound is retried by the next poll; the schedules are in hand.
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    assert proxy.events.count(SOUND_READ) == 1
+    assert schedule_writes(proxy) == []
 
 
 async def test_a_schedule_read_failure_keeps_the_poll_and_retries(
-    hass, fake_bt, monkeypatch
+    hass, fake_bt
 ) -> None:
     """The snapshot and settings succeed; only the schedule read errors."""
-    from custom_components.dimplex_ble import link as link_module
     from custom_components.dimplex_ble.protocol import SCHEDULE
 
-    real = link_module._read_optional
-
-    async def read(client, address):
-        if address == SCHEDULE:
-            raise BleakError("schedule read errored")
-        return await real(client, address)
-
-    monkeypatch.setattr(link_module, "_read_optional", read)
-    with_schedules(fake_bt.add())
+    proxy = with_schedules(fake_bt.add())
+    proxy.fail_read(SCHEDULE, BleakError("schedule read errored"))
 
     coordinator = await setup(hass, make_entry(hass))
 
     assert coordinator.last_update_success  # the poll still succeeded
-    assert coordinator.schedules == {}  # nothing decoded, so nothing stored
-    assert coordinator._schedules_due  # retried next poll
+    assert coordinator.timers.weeks == {}  # nothing decoded, so nothing stored
+
+    # Retried by the next poll, which now gets every programme.
+    proxy.heal_read(SCHEDULE)
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    assert len(schedule_writes(proxy)) == 21
+    assert coordinator.timers.weeks["user_timer"][0] is not None
 
 
 async def test_a_save_refused_for_another_reason_is_not_queued(hass, fake_bt) -> None:
@@ -781,7 +784,7 @@ async def test_a_save_refused_for_another_reason_is_not_queued(hass, fake_bt) ->
             hass, entry, programme="user_timer", days=["mon"], periods=[PERIOD]
         )
     assert err.value.translation_key == "characteristic_unavailable"
-    assert coordinator.schedule_keeper.pending == {}
+    assert coordinator.timers.keeper.pending == {}
 
 
 async def test_only_a_complete_read_seeds_the_backup(hass, fake_bt) -> None:
@@ -790,18 +793,18 @@ async def test_only_a_complete_read_seeds_the_backup(hass, fake_bt) -> None:
     proxy.schedule[(3, 5)] = bytes(31)  # Saturday reads back as nothing usable
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
-    keeper = coordinator.schedule_keeper
+    keeper = coordinator.timers.keeper
     assert "user_timer" not in keeper.backup
 
     with pytest.raises(ServiceValidationError):  # half a week is not restored
-        await coordinator.async_restore_schedule("user_timer")
+        await coordinator.timers.async_restore("user_timer")
 
     proxy.schedule = defaults()  # readable again
-    coordinator.async_schedules_due()
+    coordinator.timers.async_mark_due()
     await coordinator.async_refresh()
     assert keeper.backup["user_timer"][5] is not None
 
-    await coordinator.async_restore_schedule("user_timer")
+    await coordinator.timers.async_restore("user_timer")
 
 
 async def test_a_newer_save_wins_over_an_older_waiting_change(hass, fake_bt) -> None:
@@ -810,23 +813,23 @@ async def test_a_newer_save_wins_over_an_older_waiting_change(hass, fake_bt) -> 
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
     old = (SchedulePeriod(time(6), time(7), 20),)
-    coordinator.schedule_keeper.queue("user_timer", {0: old})
+    coordinator.timers.keeper.queue("user_timer", {0: old})
 
-    async with coordinator._schedule_lock:
+    async with coordinator.timers._lock:
         newer = hass.async_create_task(
             set_schedule(
                 hass, entry, programme="user_timer", days=["mon"], periods=[PERIOD]
             )
         )
         await asyncio.sleep(0)
-        flush = hass.async_create_task(coordinator._async_apply_pending())
+        flush = hass.async_create_task(coordinator.timers._async_apply_pending())
         await asyncio.sleep(0)
     await newer
     await flush
 
-    assert coordinator.schedules["user_timer"][0] == SAVED
+    assert coordinator.timers.weeks["user_timer"][0] == SAVED
     assert proxy.schedule[(3, 0)][3:9] == bytes.fromhex("070009001500")
-    assert coordinator.schedule_keeper.pending == {}
+    assert coordinator.timers.keeper.pending == {}
 
 
 async def test_the_pending_repair_names_the_heater(hass, fake_bt) -> None:
@@ -834,7 +837,7 @@ async def test_the_pending_repair_names_the_heater(hass, fake_bt) -> None:
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
 
-    coordinator.schedule_keeper.queue("user_timer", {0: SAVED})
+    coordinator.timers.keeper.queue("user_timer", {0: SAVED})
 
     assert pending_issue(hass, entry).translation_placeholders == {"name": entry.title}
 
@@ -853,7 +856,7 @@ async def test_get_schedule_shows_an_unread_day_as_none(hass, fake_bt) -> None:
     fake_bt.add()
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
-    coordinator.schedules = {"user_timer": [None, SAVED, (), None, None, None, None]}
+    coordinator.timers.weeks = {"user_timer": [None, SAVED, (), None, None, None, None]}
 
     result = await get_schedule(hass, entry)
 
@@ -874,7 +877,7 @@ async def test_get_schedule_refuses_a_week_that_is_not_seven_days(
     fake_bt.add()
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
-    coordinator.schedules = {"user_timer": [SAVED] * 6}
+    coordinator.timers.weeks = {"user_timer": [SAVED] * 6}
 
     with pytest.raises(ValueError):
         await get_schedule(hass, entry)
@@ -886,7 +889,7 @@ async def test_calendar_periods_touching_the_window_are_outside_it(
     fake_bt.add()
     coordinator = await setup(hass, make_entry(hass))
     monday = datetime(2026, 11, 23, tzinfo=dt_util.get_default_time_zone())
-    coordinator.schedules = {"user_timer": [SAVED, (), (), (), (), (), ()]}
+    coordinator.timers.weeks = {"user_timer": [SAVED, (), (), (), (), (), ()]}
     entity = calendar(coordinator)
 
     before = await entity.async_get_events(

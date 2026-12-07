@@ -129,7 +129,7 @@ def test_a_new_coordinator_is_named_after_its_heater_and_fresh(hass) -> None:
     assert coordinator.name == TITLE
     assert coordinator.always_update is False
     assert coordinator.fresh is True
-    assert coordinator.schedules_read_at is None
+    assert coordinator.timers.read_at is None
 
 
 async def test_a_rejected_pin_in_a_poll_asks_for_reauth(hass) -> None:
@@ -169,7 +169,7 @@ def pending_tasks() -> list[asyncio.Task]:
 
 async def test_waiting_changes_are_written_by_one_task_at_a_time(hass) -> None:
     coordinator, link = make(hass)
-    coordinator.schedule_keeper.queue("user_timer", {0: (PERIOD,)})
+    coordinator.timers.keeper.queue("user_timer", {0: (PERIOD,)})
     gate = asyncio.Event()
 
     async def unreachable(programme, payloads, readback):
@@ -187,15 +187,29 @@ async def test_waiting_changes_are_written_by_one_task_at_a_time(hass) -> None:
     assert link.save.await_count == 1
 
     # The heater stayed away: the change waits, and the next poll tries again.
-    assert coordinator.schedule_keeper.pending == {"user_timer": {0: (PERIOD,)}}
+    assert coordinator.timers.keeper.pending == {"user_timer": {0: (PERIOD,)}}
     await coordinator.async_refresh()
     await asyncio.gather(*pending_tasks())
     assert link.save.await_count == 2
 
 
+@pytest.mark.parametrize(
+    "error", [HeaterUnavailableError("away"), HeaterAuthError("rejected")]
+)
+async def test_a_failed_poll_writes_no_waiting_change(hass, error) -> None:
+    coordinator, link = make(hass)
+    coordinator.timers.keeper.queue("user_timer", {0: (PERIOD,)})
+    link.error = error
+
+    await coordinator.async_refresh()
+
+    assert pending_tasks() == []
+    assert link.save.await_count == 0
+
+
 async def test_a_waiting_day_the_heater_refuses_is_a_warning(hass, caplog) -> None:
     coordinator, link = make(hass)
-    coordinator.schedule_keeper.queue("user_timer", {0: (PERIOD,)})
+    coordinator.timers.keeper.queue("user_timer", {0: (PERIOD,)})
 
     async def refused(programme, payloads, readback):
         readback[0] = ()
@@ -214,9 +228,9 @@ async def test_a_waiting_day_the_heater_refuses_is_a_warning(hass, caplog) -> No
 
 async def test_a_waiting_change_failing_otherwise_is_no_warning(hass, caplog) -> None:
     coordinator, link = make(hass)
-    coordinator.schedule_keeper.queue("user_timer", {0: (PERIOD,)})
+    coordinator.timers.keeper.queue("user_timer", {0: (PERIOD,)})
     link.save.side_effect = CharacteristicError("no schedule characteristic")
-    caplog.set_level(logging.DEBUG, "custom_components.dimplex_ble.coordinator")
+    caplog.set_level(logging.DEBUG, "custom_components.dimplex_ble.schedules")
 
     await coordinator.async_refresh()
     await asyncio.gather(*pending_tasks())
@@ -255,7 +269,7 @@ async def test_an_invalid_schedule_names_the_reason(hass) -> None:
         encode_schedule_day(3, 0, backwards)
 
     with pytest.raises(ServiceValidationError) as err:
-        await coordinator.async_save_schedule("user_timer", {0: backwards})
+        await coordinator.timers.async_save("user_timer", {0: backwards})
 
     domain_error(err, "invalid_schedule")
     assert err.value.translation_placeholders == {"reason": str(protocol.value)}
@@ -271,7 +285,7 @@ async def test_a_failed_save_reads_every_programme_again(hass) -> None:
     assert link.snapshot_calls[-1] == ((), ())
     link.save.side_effect = HeaterUnavailableError("gone")
 
-    await coordinator.async_save_schedule("user_timer", {0: (PERIOD,)})
+    await coordinator.timers.async_save("user_timer", {0: (PERIOD,)})
     await coordinator.async_refresh()
 
     assert link.snapshot_calls[-1] == ((), tuple(SCHEDULE_PROGRAMMES.values()))
@@ -286,7 +300,7 @@ async def test_a_day_the_heater_did_not_keep_is_an_error(hass) -> None:
     link.save.side_effect = changed
 
     with pytest.raises(HomeAssistantError) as err:
-        await coordinator.async_save_schedule("user_timer", {0: (PERIOD,)})
+        await coordinator.timers.async_save("user_timer", {0: (PERIOD,)})
 
     domain_error(err, "schedule_not_saved")
 
@@ -299,9 +313,9 @@ async def test_a_saved_day_shows_in_a_week_not_read_yet(hass) -> None:
 
     link.save.side_effect = kept
 
-    await coordinator.async_save_schedule("home_all_day", {2: (PERIOD,)})
+    await coordinator.timers.async_save("home_all_day", {2: (PERIOD,)})
 
-    assert coordinator.schedules == {
+    assert coordinator.timers.weeks == {
         "home_all_day": [None, None, (PERIOD,), None, None, None, None]
     }
 
@@ -310,7 +324,7 @@ async def test_restoring_without_a_backup_is_refused(hass) -> None:
     coordinator, _ = make(hass, snapshot())
 
     with pytest.raises(ServiceValidationError) as err:
-        await coordinator.async_restore_schedule("user_timer")
+        await coordinator.timers.async_restore("user_timer")
 
     domain_error(err, "no_schedule_backup")
 

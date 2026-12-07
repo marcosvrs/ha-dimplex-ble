@@ -162,18 +162,11 @@ async def test_a_link_down_logs_whether_it_was_held(hass, fake_bt, link_log) -> 
 async def test_failed_slow_reads_log_what_failed(
     hass, fake_bt, link_log, monkeypatch
 ) -> None:
-    fake_bt.add()
-    read = link_module._read_optional
-
-    async def failing_setting(client, address):
-        if address == (2, 0x0005):
-            raise gatt_failure(0x0E)
-        return await read(client, address)
+    fake_bt.add().fail_read((2, 0x0005), gatt_failure(0x0E))
 
     async def failing_schedules(client, programmes):
         raise BleakError("schedule read failed")
 
-    monkeypatch.setattr(link_module, "_read_optional", failing_setting)
     monkeypatch.setattr(link_module, "_read_schedules", failing_schedules)
 
     await make_link(hass).async_snapshot(((2, 0x0005),), (1,))

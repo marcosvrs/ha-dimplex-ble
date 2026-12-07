@@ -214,6 +214,12 @@ class FakeClient:
         self.events.append(("read", char.uuid))
         if self.proxy.read_error is not None:
             raise self.proxy.read_error
+        failure = self.proxy.read_failures.get(self._address(char))
+        if failure is not None:
+            error, drops_link = failure
+            if drops_link:
+                self.link_lost()  # supervision timeout during this read
+            raise error
         if self.proxy.read_gate is not None:
             try:
                 await self.proxy.read_gate
@@ -374,6 +380,8 @@ class FakeProxy:
         self.pair_errors: list[BaseException] = []
         self.pair_gate: asyncio.Future[None] | None = None
         self.read_error: BaseException | None = None
+        # Reads of one characteristic that fail (see fail_read); others are fine.
+        self.read_failures: dict[tuple[int, int], tuple[BaseException, bool]] = {}
         # Loop turns each GATT read or write takes; above 0, operations sent
         # together overlap, and peak_in_flight counts how many did at most.
         self.read_unwind_gate: asyncio.Future[None] | None = None
@@ -419,6 +427,25 @@ class FakeProxy:
     def connection_slots(self, slots: int) -> None:
         self.scanner.slots = slots
         self.scanner.free = slots - len(self.scanner.allocated)
+
+    def fail_read(
+        self,
+        address: tuple[int, int],
+        error: BaseException,
+        *,
+        drops_link: bool = False,
+    ) -> None:
+        """Make every read of ``address`` raise ``error``; the rest still work.
+
+        With ``drops_link`` the link also ends during that read. ``heal_read``
+        undoes it. Unlike ``read_error`` (every read fails), this isolates one
+        characteristic, as a heater that errors on a single record does.
+        """
+        self.read_failures[address] = (error, drops_link)
+
+    def heal_read(self, address: tuple[int, int]) -> None:
+        """Let reads of ``address`` succeed again."""
+        self.read_failures.pop(address, None)
 
     def reconnect_api(self) -> None:
         """Simulate an API reconnect: ESPHome registers a new scanner object."""

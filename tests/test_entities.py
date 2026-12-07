@@ -622,7 +622,7 @@ async def test_rule_climate_auto_target_needs_no_setpoint(hass) -> None:
     _, coordinator = make_coordinator(
         hass, data=snapshot(mode_hex="010300000000", setpoint=None)
     )
-    coordinator.schedules = {
+    coordinator.timers.weeks = {
         "user_timer": [(SchedulePeriod(time(0), time(23, 59), 20),)] * 7
     }
     entity = DimplexClimate(coordinator)

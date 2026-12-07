@@ -38,7 +38,7 @@ async def async_get_config_entry_diagnostics(
             # Period count per day (None = not read yet). The exact times and
             # temperatures are a household routine, so they are not exported.
             preset: [None if periods is None else len(periods) for periods in week]
-            for preset, week in coordinator.schedules.items()
+            for preset, week in coordinator.timers.weeks.items()
         },
         "coordinator": {
             "last_update_success": coordinator.last_update_success,

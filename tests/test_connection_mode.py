@@ -174,23 +174,13 @@ async def test_per_poll_sound_due_is_read_inside_the_poll_connection(
     assert SOUND_READ not in proxy.events
 
 
-async def test_per_poll_sound_failure_keeps_the_snapshot(
-    hass, fake_bt, monkeypatch
-) -> None:
+async def test_per_poll_sound_failure_keeps_the_snapshot(hass, fake_bt) -> None:
     from conftest import gatt_failure
 
-    from custom_components.dimplex_ble import link as link_module
     from custom_components.dimplex_ble.protocol import SOUND
 
-    real = link_module._read_optional
-
-    async def read(client, address):
-        if address == SOUND:
-            raise gatt_failure(1)
-        return await real(client, address)
-
-    monkeypatch.setattr(link_module, "_read_optional", read)
     proxy = fake_bt.add()
+    proxy.fail_read(SOUND, gatt_failure(1))
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
 
@@ -199,7 +189,9 @@ async def test_per_poll_sound_failure_keeps_the_snapshot(
     assert kinds(proxy.events).count("connect") == 1
     assert proxy.events[-1] == "disconnect"
     # Nothing was confirmed, so the next poll reads the settings again.
-    assert coordinator._settings_due
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    assert proxy.events.count(SOUND_READ) == 1
 
 
 async def test_per_poll_commands_connect_and_disconnect(hass, fake_bt) -> None:
@@ -516,21 +508,16 @@ async def test_a_link_lost_in_a_slow_read_fails_the_poll(
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
     coordinator.async_settings_due()
-    coordinator.async_schedules_due()
+    coordinator.timers.async_mark_due()
 
     async def lose_link(*args, **kwargs):
         proxy.clients[-1].is_connected = False  # supervision timeout
         raise gatt_failure(133)
 
     if failing == "settings":
-        real = link_module._read_optional
-
-        async def read(client, address):
-            if address == SOUND:
-                return await lose_link()
-            return await real(client, address)
-
-        monkeypatch.setattr(link_module, "_read_optional", read)
+        proxy.fail_read(
+            SOUND, gatt_failure(133), drops_link=True
+        )  # supervision timeout
     else:
         monkeypatch.setattr(link_module, "_read_schedules", lose_link)
 
