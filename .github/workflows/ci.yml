@@ -26,6 +26,7 @@ jobs:
   quality:
     name: Tests, strict typing, and lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,6 +53,9 @@ jobs:
   mutation:
     name: Mutation testing (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
+    # The slowest shard took up to 62 minutes; a stuck one held a runner
+    # for 2 hours (PR #37) and could have run for GitHub's default 6.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -97,6 +101,7 @@ jobs:
     # skipping it (a skipped check can read as passed).
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Require every shard to have succeeded
         if: ${{ needs.mutation.result != 'success' }}
@@ -133,6 +138,7 @@ jobs:
   hassfest:
     name: Home Assistant manifest validation
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

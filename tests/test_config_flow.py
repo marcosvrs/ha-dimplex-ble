@@ -616,6 +616,26 @@ async def test_single_proxy_is_preselected_with_its_warnings(
     hass.config_entries.flow.async_abort(result["flow_id"])
 
 
+async def test_a_full_proxy_can_still_be_chosen(hass, fake_bt) -> None:
+    """The survey only recommends: any number of heaters may share a proxy."""
+    proxy = fake_bt.add(
+        named(PROXY, "Hall", rssi=-60, free=0, allocated=["1", "2", "3"])
+    )
+    proxy.pair_gate = hass.loop.create_future()
+    result = await proxy_form(hass)
+    assert result["errors"] == {"base": "proxies_full"}
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PROXY_SOURCE: proxy.source}
+    )
+
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    assert result["step_id"] == "pairing"
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    proxy.pair_gate.set_result(None)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
 async def test_equal_proxies_are_ordered_by_name(hass, fake_bt) -> None:
     fake_bt.add(named("AA:00:00:00:00:01", "Bravo"))
     fake_bt.add(named("AA:00:00:00:00:02", "Alpha"))
@@ -949,10 +969,13 @@ async def test_reconfigure_releases_the_link_before_listing_proxies(
     old.sees_heater = False  # the persistent link keeps the heater silent
     new.sees_heater = False
 
+    fake_bt.registered.clear()
     flow = hass.async_create_task(entry.start_reconfigure_flow(hass))
-    await settle()
+    # The flow listens for the heater only after it released the link.
+    async with asyncio.timeout(5):
+        await fake_bt.registered.wait()
     assert entry.state is ConfigEntryState.NOT_LOADED
-    assert not flow.done()
+    assert not flow.done(), flow.result()  # shows how it ended, if it did
     # The released heater re-sends identical data: only a per-advertisement
     # callback (not a change-driven one) reports it.
     fake_bt.advertise(OTHER)
