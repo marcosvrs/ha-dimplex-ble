@@ -7,7 +7,7 @@ Short answer:
 - One proxy runs one connect and pairing at a time. That step is the bottleneck, not the 3 connection slots.
 - An ESP32-S3 sustained 9.5 polls per minute with today's poll and 13.8 with a faster poll (below). A classic ESP32 sustained 7.7 with today's poll.
 - Keeping a third of that free, about 6 heaters per S3 proxy today and about 9 with the faster poll. These are planning estimates from 5 real heaters and short soaks without the startup reads; they are not measured with 6 or 9 heaters (section 6).
-- Measured in daily use: one S3 served 4 heaters through restarts and a 50-hour soak with no refusal; 7 of about 10,800 polls missed and kept the last state ([section 6](#measured-4-heaters-on-one-esp32-s3-in-daily-use-79-dec-2026)).
+- Measured in daily use: one S3 served 4 heaters through restarts and a 50-hour soak with no refusal; 7 of about 10,800 polls missed and kept the last state, 2 of them in one proxy crash that the proxy recovered from ([section 6](#measured-4-heaters-on-one-esp32-s3-in-daily-use-79-dec-2026)).
 - The biggest gains are a faster poll (set connection parameters, send independent reads together) and a shorter connect.
 
 Evidence labels: **MEASURED** = run on real heaters on 2026-12-04/05, and in daily use on 2026-12-07/09; **FIRMWARE** = read in the heater firmware with Ghidra (method in [heater-firmware-ble-analysis.md](heater-firmware-ble-analysis.md)); **SOURCE** = read in the installed ESPHome 2026.11.2 or ESP-IDF configuration; **ESTIMATE** = derived, not measured.
@@ -132,10 +132,12 @@ The living-room ESP32-S3 served AM1382, AM2086, AM6532 and AM8224 with the fast 
 
 Polls counts every finished poll; none failed outright, and "kept last state" counts the polls that missed. 50 hours at 60 s would be about 3,000 polls per heater: Home Assistant's `DataUpdateCoordinator` schedules the next refresh 60 s after the previous one finishes (`_schedule_refresh` in `homeassistant/helpers/update_coordinator.py`), so a heater polls every 60 s plus its poll time, 66.2 s on average here and 65.6 s in the 2-heater baseline below.
 
-- **No refusals.** `Rejected: Resources` (RC-4) appeared 0 times in the restarts and the soak, and the proxy did not reboot. 4 connects failed with status 133 after the link never came up (HCI reason 0x3e) or timed out (0x16); one read failed after a supervision timeout (0x08). Each cost one poll, which kept the last state; the next poll succeeded.
+- **No refusals.** `Rejected: Resources` (RC-4) appeared 0 times in the restarts and the soak.
+- **The 7 missed polls.** 4 connects failed with status 133 after the link never came up (HCI reason 0x3e) or timed out (0x16). 1 read failed after a supervision timeout (0x08). 2 polls (AM1382, AM2086) were lost to one proxy crash. Each missed poll kept the last state, and the next poll succeeded.
+- **One proxy crash** (9 Dec, about 00:27:10 UTC, after 50 h uptime). `Fault - LoadProhibited` in `list_node` (`osi/list.c:286`), from `gatt_get_tcb_by_idx` (`gatt_utils.c:1014`), from `esp_ble_gattc_read_char` (`esp_gattc_api.c:619`), from the proxy's GATT read for Home Assistant. In ESP-IDF 5.5.6 (SOURCE) that function walks Bluedroid's connection list from the calling task without a lock, while a disconnect frees entries on the Bluetooth task. 10 ms before the crash the proxy began disconnecting AM6532's link, while AM1382's poll reads went out on its other link (MEASURED, proxy log). A read racing another link's disconnect is therefore the likely cause; it is one occurrence and not reproduced. Two links are open together only when two heaters poll at once, which is more frequent with 4 heaters than with 2. The proxy rebooted by itself, and its heaters missed one poll each. It is the only crash in the proxy logs captured on all three proxies from 4 to 9 Dec.
 - **Compared with 2 heaters per proxy** (6 Dec 08:17 to 7 Dec 07:45, same code): connect p50 2.2–2.7 s and p95 about 8 s, no lease waits. Sharing the 2 links among 4 heaters added about 0.5 s at the median, up to 1.5 s at p95, and the lease waits.
 
-4 heaters per ESP32-S3 proxy is therefore measured. Beyond 4 the estimate above still applies.
+4 heaters per ESP32-S3 proxy is therefore measured, with one proxy crash in 50 hours. Beyond 4 the estimate above still applies.
 
 ## 7. What raises the number, in order
 
