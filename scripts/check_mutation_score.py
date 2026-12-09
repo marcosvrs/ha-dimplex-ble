@@ -31,6 +31,11 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_22",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_release_responder__mutmut_1",
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁnote_read__mutmut_9",
+        # A counter only ever compared for a change: its start value and its
+        # step do not matter.
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_36",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_new_mode_targets_epoch__mutmut_2",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_new_mode_targets_epoch__mutmut_3",
         # An initial value every path overwrites before reading it.
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_24",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_12",

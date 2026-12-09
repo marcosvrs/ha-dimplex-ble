@@ -148,7 +148,7 @@ Home Assistant connects to each heater once a minute, reads it and disconnects. 
 
 A change made on the heater's buttons shows in Home Assistant within a minute, or within 5 minutes for the settings in the second row.
 
-A change to an entity shows at once, while it is still being written to the heater. Writing takes 5 to 10 seconds. If it fails, Home Assistant shows the error and the entity goes back to the last value read from the heater until the next update confirms what the heater holds. Schedule changes show in the calendars only after the heater has saved them and Home Assistant has read them back; changes waiting for an unreachable heater show only in `get_schedule`.
+A change to an entity shows at once, while it is still being written to the heater. Writing takes 5 to 10 seconds. A preset change also shows its target temperature at once: 7 °C for Frost Protect, and for Manual and Eco the temperature the heater last reported in that mode (none until it has, after a restart). If it fails, Home Assistant shows the error and the entity goes back to the last value read from the heater until the next update confirms what the heater holds. Schedule changes show in the calendars only after the heater has saved them and Home Assistant has read them back; changes waiting for an unreachable heater show only in `get_schedule`.
 
 One missed update keeps the last values. After two missed updates in a row, the heater shows as unavailable.
 

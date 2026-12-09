@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from math import isfinite
-from typing import Any
+from typing import Any, Final
 
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import ConfigEntry
@@ -40,9 +40,11 @@ from .protocol import (
     AWAY_TEMPERATURE_MIN_C,
     BOOST_REMAINING,
     BOOST_TEMPERATURE,
+    FROST_PROTECT_TEMPERATURE_C,
     GDID,
     HEATING_MODE,
     PRESET_AWAY,
+    PRESET_FROST_PROTECT,
     PRESET_MANUAL,
     PRESET_USER_TIMER,
     ROOM_TEMPERATURE_OFFSET,
@@ -76,6 +78,11 @@ from .requested import Requested
 from .schedules import TimerProgrammes
 
 _LOGGER = logging.getLogger(__name__)
+
+# Heating modes whose setpoint the heater keeps per mode (hardware 2026-12-03
+# to 2026-12-08: Manual 21 degC, Eco 18 degC on the same heater).
+REMEMBERED_TARGET_MODES: Final = frozenset({PRESET_MANUAL, "eco"})
+
 # Time the heater takes to restore its mode after Boost is ended.
 BOOST_END_SETTLE_S = 1.5
 
@@ -142,6 +149,13 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             hass, entry, link, self.async_command, self.async_update_listeners
         )
         self._missed_polls = 0
+        # The setpoint each mode last reported: Manual and Eco keep their own
+        # (the heater switches between them), so a mode change shows its target
+        # before the heater confirms it.
+        self._mode_targets: dict[str, int] = {}
+        # Moves on before and after every setpoint write: a poll that started
+        # before it ends may report the old target, so it teaches nothing.
+        self._mode_targets_epoch = 0
 
     @property
     def requested(self) -> list[str]:
@@ -164,6 +178,7 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         otherwise flash every entity unavailable. The next failure in a row
         marks the heater unavailable.
         """
+        epoch = self._mode_targets_epoch
         try:
             (
                 snapshot,
@@ -207,6 +222,8 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key=err.translation_key
             ) from err
+        if epoch == self._mode_targets_epoch:
+            self._remember_mode_target(snapshot)
         snapshot = self._shown_over(snapshot)
         if self._missed_polls:
             self._missed_polls = 0
@@ -301,6 +318,50 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 self.settings[address] = value
         self.async_update_listeners()
 
+    def _remember_mode_target(self, snapshot: HeaterSnapshot) -> None:
+        """Remember the setpoint the heater reports in Manual or Eco.
+
+        Not during Boost, whose temperature is a record of its own.
+        """
+        mode = heating_mode_of(snapshot.operating_mode_hex)
+        if (
+            mode in REMEMBERED_TARGET_MODES
+            and snapshot.setpoint_c is not None
+            and snapshot.boost_minutes_left == 0
+        ):
+            self._mode_targets[mode] = snapshot.setpoint_c
+
+    def _new_mode_targets_epoch(self) -> None:
+        """Stop a poll already running from teaching a mode target."""
+        self._mode_targets_epoch += 1
+
+    def _forget_mode_targets(self) -> None:
+        self._mode_targets.clear()
+        self._new_mode_targets_epoch()
+
+    def _mode_target_shown(self, payload: bytes) -> dict[str, Any]:
+        """Return the target to show with a mode write: the new mode's own.
+
+        7 degC for Frost Protect; for Manual and Eco their last report or
+        accepted write, or no target until the heater confirms one, never the
+        previous mode's. Nothing for an unchanged mode or a timer programme,
+        whose target comes from its records. During Boost the setpoint is
+        Boost's, so even the mode underneath shows its own target again.
+        """
+        mode = heating_mode_of(payload.hex())
+        data = self.data
+        if (
+            data is not None
+            and not data.boost_minutes_left
+            and mode == heating_mode_of(data.operating_mode_hex)
+        ):
+            return {}
+        if mode == PRESET_FROST_PROTECT:
+            return {"setpoint_c": FROST_PROTECT_TEMPERATURE_C}
+        if mode in REMEMBERED_TARGET_MODES:
+            return {"setpoint_c": self._mode_targets.get(mode)}
+        return {}
+
     def _shown_over(self, snapshot: HeaterSnapshot) -> HeaterSnapshot:
         """Record a polled snapshot; keep showing values still being written."""
         shown = {
@@ -355,13 +416,21 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         await self.async_refresh()
 
     async def _async_end_boost(self) -> None:
-        """Write 0 minutes and wait for the heater to restore its mode."""
-        await self.async_command(
-            self.link.async_write(BOOST_REMAINING, encode_boost_minutes(0))
-        )
-        # ConfigR re-reads 1 s after ending Boost; the heater had restored its
-        # mode within 1.5 s in every test (hardware 2026-11-25).
-        await asyncio.sleep(BOOST_END_SETTLE_S)
+        """Write 0 minutes and wait for the heater to restore its mode.
+
+        A poll overlapping the restore can read 0 minutes with Boost's setpoint
+        still in place, so it teaches no mode target.
+        """
+        self._new_mode_targets_epoch()
+        try:
+            await self.async_command(
+                self.link.async_write(BOOST_REMAINING, encode_boost_minutes(0))
+            )
+            # ConfigR re-reads 1 s after ending Boost; the heater had restored
+            # its mode within 1.5 s in every test (hardware 2026-11-25).
+            await asyncio.sleep(BOOST_END_SETTLE_S)
+        finally:
+            self._new_mode_targets_epoch()
         self._apply_written(boost_minutes_left=0)
 
     @callback
@@ -435,14 +504,29 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         async with self._away_lock:
             data = self.data
             mode = heating_mode_of(data.operating_mode_hex) if data else None
-            if data is None or data.boost_minutes_left:
-                await self._async_write_setpoint(value)
-            elif data.away_active or mode == PRESET_AWAY:
+            away = (
+                data is not None
+                and not data.boost_minutes_left
+                and (data.away_active or mode == PRESET_AWAY)
+            )
+            if away:
                 await self._async_write_away_temperature(value)
-            elif mode in TIMER_MODE_KEYS:
-                await self._async_write_manual(self.check_setpoint(value))
-            else:
+            elif data is not None and data.boost_minutes_left:
+                # Boost's own setpoint: the heater restores the mode's after.
                 await self._async_write_setpoint(value)
+            else:
+                # The heater files a setpoint under the mode it then reports,
+                # which can differ (Manual at 19 degC or less reads back as
+                # Eco), and a failed write may still have arrived: forget the
+                # targets until a poll that starts after the write reports them.
+                self._forget_mode_targets()
+                try:
+                    if mode in TIMER_MODE_KEYS:
+                        await self._async_write_manual(self.check_setpoint(value))
+                    else:
+                        await self._async_write_setpoint(value)
+                finally:
+                    self._forget_mode_targets()
         # After the lock: the refresh can poll at once.
         await self.async_request_refresh()
 
@@ -704,7 +788,10 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             boosting = isinstance(data, HeaterSnapshot) and bool(
                 data.boost_minutes_left
             )
-            show: dict[str, Any] = {"operating_mode_hex": payload.hex()}
+            show: dict[str, Any] = {
+                "operating_mode_hex": payload.hex(),
+                **self._mode_target_shown(payload),
+            }
             if boosting:
                 show["boost_minutes_left"] = 0
             writes: tuple[tuple[GattAddress, bytes], ...] = ((HEATING_MODE, payload),)

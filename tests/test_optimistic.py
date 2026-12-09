@@ -214,6 +214,24 @@ async def test_a_failed_hvac_mode_shows_the_heaters_mode_and_preset_again(
     assert shown(hass) == before
 
 
+async def test_frost_protect_shows_its_7_degrees_before_the_heater_answers(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    await setup(hass, make_entry(hass))
+    assert hass.states.get(CLIMATE).attributes["temperature"] != 7
+
+    with held_connect(hass, proxy):
+        await call(
+            hass,
+            proxy,
+            "climate",
+            "set_preset_mode",
+            {"entity_id": CLIMATE, "preset_mode": "frost_protect"},
+        )
+        assert hass.states.get(CLIMATE).attributes["temperature"] == 7
+
+
 async def test_a_poll_during_the_write_keeps_showing_the_request(hass, fake_bt) -> None:
     proxy = fake_bt.add()
     coordinator = await setup(hass, make_entry(hass))
@@ -251,6 +269,8 @@ class GatedLink(FakeLink):
         self.fail: dict[str, Exception] = {}
         # One gate per call, in call order, when given.
         self.gates: list[asyncio.Event] = []
+        # Holds the next poll after it started, when set.
+        self.snapshot_gate: asyncio.Event | None = None
 
     async def _wait(self, method: str) -> None:
         await (self.gates.pop(0) if self.gates else self.gate).wait()
@@ -268,6 +288,17 @@ class GatedLink(FakeLink):
     async def async_read_then_write(self, address, build, *, read_back=False):
         await self._wait("read_then_write")
         return await super().async_read_then_write(address, build, read_back=read_back)
+
+    async def async_snapshot(self, settings, programmes):
+        report = self.snapshot  # read when the poll starts
+        gate, self.snapshot_gate = self.snapshot_gate, None  # holds one poll
+        if gate is not None:
+            await gate.wait()
+        self.snapshot, kept = report, self.snapshot
+        try:
+            return await super().async_snapshot(settings, programmes)
+        finally:
+            self.snapshot = kept
 
 
 def gated(hass, data) -> tuple[DimplexCoordinator, GatedLink]:
@@ -550,3 +581,220 @@ async def test_a_failed_mode_change_alone_does_not_poll(hass) -> None:
         await coordinator.async_set_heating_mode(ECO)
     coordinator.async_refresh.assert_not_awaited()
     assert coordinator.data.operating_mode_hex == MANUAL
+
+
+def report(**fields):
+    """A poll's snapshot outside Boost (the heater reports 0 minutes)."""
+    return snapshot(**{"boost_minutes_left": 0, **fields})
+
+
+FROST = encode_preset_mode("frost_protect")
+MANUAL_PAYLOAD = encode_preset_mode("manual")
+
+
+async def polled(hass, *reports) -> tuple[DimplexCoordinator, GatedLink]:
+    """A gated coordinator that polled ``reports`` in order (polls are real)."""
+    coordinator, link = gated(hass, reports[0])
+    del coordinator.async_refresh  # the real poll, through the fake link
+    for report in reports:
+        link.snapshot = report
+        await coordinator.async_refresh()
+    return coordinator, link
+
+
+async def test_frost_protect_shows_7_degrees_and_its_target_on_failure(hass) -> None:
+    coordinator, link = gated(hass, report(mode_hex=MANUAL, setpoint=21))
+    task = await started(hass, coordinator.async_set_heating_mode(FROST))
+    assert coordinator.data.setpoint_c == 7
+    link.fail["write_many"] = HeaterUnavailableError("gone")
+    link.gate.set()
+    with pytest.raises(HomeAssistantError):
+        await task
+    assert coordinator.data.setpoint_c == 21
+
+
+async def test_manual_and_eco_show_the_targets_they_last_reported(hass) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=ECO.hex(), setpoint=18),
+        report(mode_hex=MANUAL, setpoint=21),
+    )
+    task = await started(hass, coordinator.async_set_heating_mode(ECO))
+    assert coordinator.data.setpoint_c == 18
+    link.snapshot = report(mode_hex=ECO.hex(), setpoint=17)  # the heater decides
+    link.gate.set()
+    await task
+    assert coordinator.data.setpoint_c == 17
+
+    link.gate.clear()
+    task = await started(hass, coordinator.async_set_heating_mode(MANUAL_PAYLOAD))
+    assert coordinator.data.setpoint_c == 21
+    link.gate.set()
+    await task
+
+
+async def test_a_mode_not_reported_yet_shows_no_target_until_confirmed(hass) -> None:
+    coordinator, link = await polled(hass, report(mode_hex=MANUAL, setpoint=21))
+    task = await started(hass, coordinator.async_set_heating_mode(ECO))
+    assert coordinator.data.setpoint_c is None  # never Manual's 21
+    link.snapshot = report(mode_hex=ECO.hex(), setpoint=18)
+    link.gate.set()
+    await task
+    assert coordinator.data.setpoint_c == 18
+
+
+async def test_an_unchanged_mode_or_a_programme_keeps_the_shown_target(hass) -> None:
+    coordinator, link = gated(hass, report(mode_hex=MANUAL, setpoint=21))
+    task = await started(hass, coordinator.async_set_heating_mode(MANUAL_PAYLOAD))
+    assert coordinator.data.setpoint_c == 21
+    link.gate.set()
+    await task
+    link.gate.clear()
+    timer = encode_preset_mode("user_timer")
+    task = await started(hass, coordinator.async_set_heating_mode(timer))
+    assert coordinator.data.setpoint_c == 21
+    link.gate.set()
+    await task
+
+
+async def switch_and_show(hass, coordinator, link, payload) -> int | None:
+    """The target shown while ``payload`` is written."""
+    link.gate.clear()
+    task = await started(hass, coordinator.async_set_heating_mode(payload))
+    shown = coordinator.data.setpoint_c
+    link.gate.set()
+    await task
+    return shown
+
+
+async def test_a_written_setpoint_forgets_the_mode_targets(hass) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=ECO.hex(), setpoint=18),
+        report(mode_hex=MANUAL, setpoint=21),
+    )
+    link.gate.set()
+    # Written in Manual, but the heater may file it under Eco (<= 19 degC).
+    await coordinator.async_set_target(19)
+    link.snapshot = report(mode_hex=ECO.hex(), setpoint=19)
+    assert await switch_and_show(hass, coordinator, link, ECO) is None
+    assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) is None
+
+
+async def test_a_failed_setpoint_write_forgets_them_too(hass) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=ECO.hex(), setpoint=18),
+        report(mode_hex=MANUAL, setpoint=21),
+    )
+    link.fail["write"] = HeaterUnavailableError("gone")  # may have arrived
+    link.gate.set()
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_set_target(19)
+    del link.fail["write"]
+    assert await switch_and_show(hass, coordinator, link, ECO) is None
+
+
+async def test_an_away_temperature_keeps_the_mode_targets(hass) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=ECO.hex(), setpoint=18),
+        report(mode_hex="0105", away_active=True, away_until=UNTIL),
+    )
+    link.read_value = encode_away_mode(True, UNTIL, 10)
+    link.gate.set()
+    await coordinator.async_set_target(12)
+    assert await switch_and_show(hass, coordinator, link, ECO) == 18
+
+
+async def test_ending_boost_in_its_mode_shows_that_modes_target(hass) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=MANUAL, setpoint=21),
+        report(mode_hex=MANUAL, setpoint=25, boost_minutes_left=30),
+    )
+    link.snapshot = report(mode_hex=MANUAL, setpoint=21)
+    assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) == 21
+
+
+async def test_a_poll_begun_before_a_setpoint_write_teaches_nothing(hass) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=ECO.hex(), setpoint=18),
+        report(mode_hex=MANUAL, setpoint=21),
+    )
+    link.snapshot_gate = held = asyncio.Event()
+    poll = hass.async_create_task(coordinator.async_refresh())  # reads Manual 21
+    for _ in range(5):
+        await asyncio.sleep(0)
+    link.gate.set()
+    await coordinator.async_set_target(19)
+    held.set()
+    await poll
+    link.snapshot = report(mode_hex=ECO.hex(), setpoint=19)
+    assert await switch_and_show(hass, coordinator, link, ECO) is None
+    assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) is None
+
+
+async def test_a_boost_target_keeps_the_mode_targets(hass) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=ECO.hex(), setpoint=18),
+        report(mode_hex=MANUAL, setpoint=25, boost_minutes_left=30),
+    )
+    link.gate.set()
+    await coordinator.async_set_target(26)  # Boost's own setpoint
+    link.snapshot = report(mode_hex=ECO.hex(), setpoint=18)
+    assert await switch_and_show(hass, coordinator, link, ECO) == 18
+
+
+async def test_a_poll_while_boost_ends_teaches_nothing(hass) -> None:
+    coordinator, link = await polled(
+        hass, report(mode_hex=MANUAL, setpoint=25, boost_minutes_left=30)
+    )
+    link.snapshot_gate = held = asyncio.Event()
+    link.snapshot = report(mode_hex=MANUAL, setpoint=25)  # 0 minutes, Boost's 25
+    poll = hass.async_create_task(coordinator.async_refresh())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    link.gate.set()
+    link.snapshot = report(mode_hex=ECO.hex(), setpoint=18)
+    task = hass.async_create_task(coordinator.async_set_heating_mode(ECO))
+    for _ in range(20):  # Boost ends, then the mode is written
+        await asyncio.sleep(0)
+    assert len(link.writes) == 2
+    held.set()  # the poll that overlapped them ends now
+    await poll
+    await task
+    assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) is None
+
+
+async def test_an_unknown_boost_counter_teaches_nothing(hass) -> None:
+    coordinator, link = await polled(
+        hass,
+        snapshot(mode_hex=MANUAL, setpoint=25),  # minutes unread
+        report(mode_hex=ECO.hex(), setpoint=18),
+    )
+    assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) is None
+
+
+async def test_a_poll_begun_during_a_setpoint_write_teaches_nothing(hass) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=ECO.hex(), setpoint=18),
+        report(mode_hex=MANUAL, setpoint=21),
+    )
+    write = hass.async_create_task(coordinator.async_set_target(19))
+    for _ in range(5):  # the write forgot the targets and waits on the heater
+        await asyncio.sleep(0)
+    link.snapshot_gate = held = asyncio.Event()
+    poll = hass.async_create_task(coordinator.async_refresh())  # reads Manual 21
+    for _ in range(5):
+        await asyncio.sleep(0)
+    link.gate.set()
+    await write
+    held.set()
+    await poll
+    link.snapshot = report(mode_hex=ECO.hex(), setpoint=19)
+    assert await switch_and_show(hass, coordinator, link, ECO) is None
+    assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) is None
