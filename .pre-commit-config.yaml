@@ -32,12 +32,14 @@ repos:
         entry: bash scripts/run_quality_gates.sh
         language: system
         pass_filenames: false
-        always_run: true
+        # Same rule as CI: a push of documentation alone skips it.
+        files: ^(?!docs/)(?!.*\.md$)
         stages: [pre-push]
       - id: full-mutation-testing
         name: Full mutation testing
         entry: bash scripts/run_mutation_testing.sh
         language: system
         pass_filenames: false
-        always_run: true
+        # Same rule as CI: a push of documentation alone skips it.
+        files: ^(?!docs/)(?!.*\.md$)
         stages: [pre-push]

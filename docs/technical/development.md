@@ -22,7 +22,7 @@ Tests use Home Assistant's own `pytest-homeassistant` package. Its version equal
 
 ## Quality gates
 
-CI runs on every pull request, merge queue entry and push to `main`. Run the same commands locally before every push, because CI is a confirmation step, not a debugger.
+CI runs on every pull request, merge queue entry and push to `main`, except when the change touches only `docs/` and Markdown files: then no workflow runs, and the nightly marketplace validation still checks the README. Run the same commands locally before every push, because CI is a confirmation step, not a debugger.
 
 ### What CI runs
 
@@ -43,7 +43,7 @@ bash scripts/run_quality_gates.sh
 bash scripts/run_mutation_testing.sh
 ```
 
-The first command fails when any file in the integration needs reformatting. The second command runs the lint, test and coverage gates in order and stops at the first failure. The third command runs the full mutation test and enforces the mutation score; it takes 10 to 20 minutes. The pre-push hook runs the second and third commands.
+The first command fails when any file in the integration needs reformatting. The second command runs the lint, test and coverage gates in order and stops at the first failure. The third command runs the full mutation test and enforces the mutation score; it takes 10 to 20 minutes. The pre-push hook runs the second and third commands, and skips them by the same rule as CI when the push changes only `docs/` and Markdown files. pre-commit takes the changed files from the first branch of a push only, so push one branch at a time: in `git push --all`, a docs-only branch listed first would skip the checks for a code branch after it.
 
 ### Inside run_quality_gates.sh
 
@@ -266,7 +266,7 @@ Every debug line of the integration names the heater address and a step, such as
 
 ## Commits and pull requests
 
-The history follows a consistent commit style. CI runs on pushes, pull requests and the merge queue.
+The history follows a consistent commit style. CI runs on pushes, pull requests and the merge queue, except for changes to documentation alone.
 
 ### Commit messages
 

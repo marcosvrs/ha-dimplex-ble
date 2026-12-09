@@ -3,7 +3,14 @@ name: CI
 on:
   push:
     branches: [main] # pull requests run through pull_request
+    # A change to documentation alone runs nothing.
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   merge_group:
 
 permissions:
