@@ -7,9 +7,10 @@ Short answer:
 - One proxy runs one connect and pairing at a time. That step is the bottleneck, not the 3 connection slots.
 - An ESP32-S3 sustained 9.5 polls per minute with today's poll and 13.8 with a faster poll (below). A classic ESP32 sustained 7.7 with today's poll.
 - Keeping a third of that free, about 6 heaters per S3 proxy today and about 9 with the faster poll. These are planning estimates from 5 real heaters and short soaks without the startup reads; they are not measured with 6 or 9 heaters (section 6).
+- Measured in daily use: one S3 served 4 heaters for 50 hours and through 10 Home Assistant restarts with no refusal (section 6, 7–9 Dec 2026).
 - The biggest gains are a faster poll (set connection parameters, send independent reads together) and a shorter connect.
 
-Evidence labels: **MEASURED** = run on real heaters on 2026-12-04/05; **FIRMWARE** = read in the heater firmware with Ghidra (method in [heater-firmware-ble-analysis.md](heater-firmware-ble-analysis.md)); **SOURCE** = read in the installed ESPHome 2026.11.2 or ESP-IDF configuration; **ESTIMATE** = derived, not measured.
+Evidence labels: **MEASURED** = run on real heaters on 2026-12-04/05, and in daily use on 2026-12-07/09; **FIRMWARE** = read in the heater firmware with Ghidra (method in [heater-firmware-ble-analysis.md](heater-firmware-ble-analysis.md)); **SOURCE** = read in the installed ESPHome 2026.11.2 or ESP-IDF configuration; **ESTIMATE** = derived, not measured.
 
 ## 1. Setup
 
@@ -112,8 +113,27 @@ At the 60 s poll each heater needs 1 poll per minute. Keeping about a third of t
 
 Not in this estimate:
 
-- Startup and periodic reads. After a Home Assistant restart the integration also reads the slow settings and 21 schedule days per heater, each with a selector write and read. The soaks ran only the regular poll, so whether a restart with 6 or 9 heaters fits is not known.
+- Startup and periodic reads. After a Home Assistant restart the integration also reads the slow settings and 21 schedule days per heater, each with a selector write and read. The benchmark soaks ran only the regular poll; restarts with 4 heaters are measured below, 6 or 9 are not.
 - Radio range: every heater must be heard well by its proxy.
+
+### Measured: 4 heaters on one ESP32-S3 in daily use (7–9 Dec 2026)
+
+The living-room ESP32-S3 served AM1382, AM2086, AM6532 and AM8224 with the fast poll, the 2-link lease and the 60 s update interval. Logs: Home Assistant's `dimplex_ble` lines and the proxy's own log, captured on the host.
+
+- **Home Assistant restarts.** 5 restarts with 3 heaters on the proxy, then 5 with 4. Every heater's first poll after each restart succeeded, 8–77 s after the restart.
+- **Soak, 50 hours** (7 Dec 08:58 to 9 Dec 11:05 UTC), no restarts:
+
+| Heater | Polls | Kept last state | Connect p50 / p95 / max | Lease waits (longest) |
+| --- | --- | --- | --- | --- |
+| AM1382 | 2717 | 2 | 2.9 / 8.2 / 17.9 s | 64 (22.4 s) |
+| AM2086 | 2725 | 2 | 2.8 / 8.0 / 19.6 s | 50 (33.9 s) |
+| AM6532 | 2699 | 2 | 3.2 / 9.5 / 18.1 s | 22 (12.4 s) |
+| AM8224 | 2696 | 1 | 3.2 / 9.3 / 19.3 s | 29 (19.6 s) |
+
+- **No refusals.** `Rejected: Resources` (RC-4) appeared 0 times in the restarts and the soak, and the proxy did not reboot. 4 connects failed with status 133 after the link never came up (HCI reason 0x3e) or timed out (0x16); one read failed after a supervision timeout (0x08). Each cost one poll, which kept the last state; the next poll succeeded.
+- **Compared with 2 heaters per proxy** (6 Dec 08:17 to 7 Dec 07:45, same code): connect p50 2.2–2.7 s and p95 about 8 s, no lease waits. Sharing the 2 links among 4 heaters added about 0.5 s at the median, up to 1.5 s at p95, and the lease waits.
+
+4 heaters per ESP32-S3 proxy is therefore measured. Beyond 4 the estimate above still applies.
 
 ## 7. What raises the number, in order
 

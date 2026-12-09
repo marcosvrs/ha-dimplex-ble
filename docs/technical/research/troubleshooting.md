@@ -27,7 +27,7 @@ reconfigure the heater until the earlier layer works.
 ## No PIN appears, or "Pairing didn't start"
 
 - The proxy refused or lost the connection. Choose another proxy, especially
-  if the current one is tagged "⚠ already serves 2 heaters" or "⚠ full".
+  if the current one is tagged "⚠ weak signal" or "⚠ full".
 - Another heater may be pairing on the same proxy at the same time; wait for
   it to finish.
 - The PIN disappeared before you typed it: choose **Show PIN again**.
@@ -175,8 +175,9 @@ ESPHome owns the proxy's Bluetooth connection slots (`connection_slots`, default
 3). A heater uses one slot only while it updates or runs a command, and other
 BLE integrations share the same slots. The responder's `ble_client` needs one more controller
 connection (`max_connections: 4`), not a proxy slot. On an ESP32-S3 a third
-heater link is refused ("Rejected: Resources") after every Home Assistant
-restart (esphome/esphome#22859; hardware 2026-11-24, 4/4), so keep at most 2
-heaters per proxy.
+heater link was refused ("Rejected: Resources") after every Home Assistant
+restart (esphome/esphome#22859; hardware 2026-11-24, 4/4). The integration
+therefore opens at most 2 links per proxy (`PROXY_LINKS`); heater counts are in
+proxy-capacity-benchmark.md, section 6.
 
 The full evidence record for transport lifecycle, proxy capacity, bonding, and recovery is in [`esphome-ble-findings.md`](esphome-ble-findings.md).

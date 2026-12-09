@@ -11,7 +11,7 @@ The proxy runs stock ESPHome plus a small package that answers the heater's PIN 
 3. Set `proxy_board` at the top of the example to your board. The comment lists the generic ESP32, ESP32-S3, ESP32-C3 and ESP32-C6 files; vendor boards are in [esphome/bluetooth-proxies](https://github.com/esphome/bluetooth-proxies/tree/da95a91b1c1d691736df5e676f1d2a3324f28bc4). For an Ethernet board, delete the `wifi:` block and the Wi-Fi secrets.
 4. Install the firmware from the ESPHome dashboard.
 
-Tested with heaters: ESP32-S3 (two proxies, two heaters each) and ESP32 (one heater). The ESP32-C3 and ESP32-C6 files pass ESPHome's configuration check but are untested with heaters.
+Tested with heaters: ESP32-S3 (up to four heaters on one proxy) and ESP32 (one heater). The ESP32-C3 and ESP32-C6 files pass ESPHome's configuration check but are untested with heaters.
 
 The proxy needs ESPHome 2026.11.0 or newer: older versions can lose the heater's pairing, and the package refuses to build with them. Include the package after the stock proxy package, as the example does: the Bluetooth settings it needs then take precedence.
 
@@ -48,8 +48,8 @@ Each proxy has 3 Bluetooth connection slots, shared with every other Bluetooth d
 
 In a benchmark, an ESP32-S3 proxy refused a third connection that still had to discover the heater's services ([benchmark](../technical/research/proxy-capacity-benchmark.md#3-simultaneous-links)), so this integration opens at most 2 heater connections per proxy and further heaters wait their turn. There is no fixed number of heaters per proxy:
 
-- In 4-minute benchmark runs, one ESP32-S3 proxy polled 5 heaters with no failure (4–5 Dec 2026). About 9 heaters per ESP32-S3 proxy is a planning estimate for the current fast poll, keeping a third of its capacity free; it is not a measurement ([benchmark](../technical/research/proxy-capacity-benchmark.md)).
-- Longer use with that many heaters, and a Home Assistant restart with many heaters on one proxy, are untested.
+- **4 heaters on one ESP32-S3 proxy are tested.** In 50 hours, 7 of about 10,800 updates missed and the next one succeeded; after each of 10 Home Assistant restarts every heater's first update succeeded (7–9 Dec 2026). An update sometimes waits up to about half a minute for a free connection ([measurements](../technical/research/proxy-capacity-benchmark.md#measured-4-heaters-on-one-esp32-s3-in-daily-use-79-dec-2026)).
+- More than 4 is an estimate. In 4-minute benchmark runs one ESP32-S3 proxy polled 5 heaters with no failure, and about 9 heaters per ESP32-S3 proxy is a planning estimate that keeps a third of its capacity free. Longer use and restarts with more than 4 heaters are untested.
 - Every heater must be heard well by its proxy: avoid proxies tagged **⚠ weak signal**.
 
 ## Keep other apps off the proxy
