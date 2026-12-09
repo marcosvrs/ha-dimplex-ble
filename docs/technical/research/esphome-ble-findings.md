@@ -122,6 +122,8 @@ refused 19/24, cached (MEDIUM 8.75-11.25 ms) never refused. Raising
 the first reconnect is uncached: 4/4 refusals for AM2086 as the third heater on
 main-bedroom (17:08-17:10). The refusal is local (no SMP, no bond loss). With one
 heater removed the connect was accepted (16:13:08).
+Mitigation (#29): at most 2 links per proxy (`PROXY_LINKS`). Verified with 4
+heaters on one S3 (proxy-capacity-benchmark.md, section 6).
 
 ### RC-5: responder armed after the heater asked for the PIN (16:13)
 Link up 16:13:08.5, the heater's Security Request started SMP at once, PASSKEY_REQ
@@ -190,9 +192,12 @@ sustained soak still required).
 
 ## Known limits
 
-- <= 2 heaters per ESP32-S3 proxy for reliable recovery after HA restarts (RC-4;
-  the proxy picker warns). Current layout 2+2: main-bedroom AM6532+AM8224,
-  living-room AM1382+AM2086. Persistent links use a proxy slot permanently.
+- <= 2 simultaneous links per ESP32-S3 proxy (RC-4), not a heater limit: see
+  proxy-capacity-benchmark.md, section 6.
+- One proxy crash in 50 h with 4 heaters on one S3; it rebooted by itself.
+  Likely cause, not reproduced: a GATT read racing another link's disconnect
+  (ESP-IDF 5.5.6 `esp_ble_gattc_read_char` walks the connection list without a
+  lock). Details in proxy-capacity-benchmark.md, section 6.
 - 3 BLE slots per proxy, shared with every other BLE integration; the responder
   is an extra compile-time slot (max 9).
 - The PIN window is 30 s (SMP response timer); the responder waits 25 s.

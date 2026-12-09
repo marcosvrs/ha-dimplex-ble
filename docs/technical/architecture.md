@@ -116,7 +116,7 @@ After a [force-disconnect](#force-disconnect-after-a-leaked-link) the link also 
 
 ### Link lease per proxy
 
-A proxy holds at most 2 links at once (`PROXY_LINKS`). An ESP32-S3 controller refuses a third link that has no GATT cache. That happened after Home Assistant restarts, when every heater connected at once (RC-4, [benchmark](research/proxy-capacity-benchmark.md) section 3). `_ProxyLinks` in [`link.py`](../../custom_components/dimplex_ble/link.py) leases the links:
+A proxy holds at most 2 links at once (`PROXY_LINKS`). An ESP32-S3 controller refuses a third link that has no GATT cache. That happened after Home Assistant restarts, when every heater connected at once (RC-4, [benchmark](research/proxy-capacity-benchmark.md) section 3). Heater counts measured with the lease are in benchmark section 6. `_ProxyLinks` in [`link.py`](../../custom_components/dimplex_ble/link.py) leases the links:
 
 - A heater takes a lease after the settle wait, before the route check and the security lock. The route is looked up after any wait in line, so a proxy API that reconnected meanwhile is used through its new scanner. It returns the lease once its link is down, or at once when no link came up. The disconnect runs to its end, so a cancellation never returns the lease of a link that is still up. A failed disconnect still returns it: a lost lease would block the proxy, while one link too many costs at most one refused connect.
 - A connect given up midway may leave a leaked link that no slot allocation shows. The lease then goes to the background force-disconnect, which returns it once the proxy dropped the link.
