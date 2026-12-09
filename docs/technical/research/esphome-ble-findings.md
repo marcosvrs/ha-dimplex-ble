@@ -194,10 +194,10 @@ sustained soak still required).
 
 - <= 2 simultaneous links per ESP32-S3 proxy (RC-4), not a heater limit: see
   proxy-capacity-benchmark.md, section 6.
-- A GATT read racing another link's disconnect can crash the proxy (ESP-IDF
-  5.5.6 `esp_ble_gattc_read_char` walks the connection list without a lock).
-  Seen once in 50 h with 4 heaters on one S3; the proxy rebooted by itself
-  (proxy-capacity-benchmark.md, section 6).
+- One proxy crash in 50 h with 4 heaters on one S3; it rebooted by itself.
+  Likely cause, not reproduced: a GATT read racing another link's disconnect
+  (ESP-IDF 5.5.6 `esp_ble_gattc_read_char` walks the connection list without a
+  lock). Details in proxy-capacity-benchmark.md, section 6.
 - 3 BLE slots per proxy, shared with every other BLE integration; the responder
   is an extra compile-time slot (max 9).
 - The PIN window is 30 s (SMP response timer); the responder waits 25 s.
