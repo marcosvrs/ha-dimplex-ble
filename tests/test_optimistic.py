@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
+from collections.abc import Iterator
 from datetime import datetime
 from unittest.mock import AsyncMock
 
@@ -97,12 +99,30 @@ def test_the_same_value_requested_twice_settles_by_request() -> None:
     assert requested.settle(second, {"setpoint": 21}, kept=True) == {}
 
 
-async def call(hass, domain: str, service: str, data: dict) -> asyncio.Task:
+async def call(hass, proxy, domain: str, service: str, data: dict) -> asyncio.Task:
+    """Start the service and return once it waits at the heater's held connect."""
+    proxy.connect_held.clear()
     task = hass.async_create_task(
         hass.services.async_call(domain, service, data, blocking=True)
     )
-    await asyncio.sleep(0.01)  # the service runs up to the blocked connect
+    async with asyncio.timeout(5):
+        await proxy.connect_held.wait()
     return task
+
+
+@contextlib.contextmanager
+def held_connect(hass, proxy) -> Iterator[asyncio.Future[None]]:
+    """Hold the heater's connect; release it even when an assertion fails.
+
+    A failed assertion with the connect still held would leave the service
+    call pending, and the test would hang instead of failing.
+    """
+    proxy.connect_gate = gate = hass.loop.create_future()
+    try:
+        yield gate
+    finally:
+        if not gate.done():
+            gate.set_result(None)
 
 
 async def test_a_selected_unit_shows_before_the_heater_answers(hass, fake_bt) -> None:
@@ -110,15 +130,17 @@ async def test_a_selected_unit_shows_before_the_heater_answers(hass, fake_bt) ->
     await setup(hass, make_entry(hass))
     assert hass.states.get(UNIT).state == "celsius"
     proxy.on_write = proxy.values.__setitem__  # the heater keeps what it gets
-    proxy.connect_gate = hass.loop.create_future()
 
-    task = await call(
-        hass, "select", "select_option", {"entity_id": UNIT, "option": "fahrenheit"}
-    )
-    assert not task.done()
-    assert hass.states.get(UNIT).state == "fahrenheit"
-
-    proxy.connect_gate.set_result(None)
+    with held_connect(hass, proxy):
+        task = await call(
+            hass,
+            proxy,
+            "select",
+            "select_option",
+            {"entity_id": UNIT, "option": "fahrenheit"},
+        )
+        assert not task.done()
+        assert hass.states.get(UNIT).state == "fahrenheit"
     await task
     assert hass.states.get(UNIT).state == "fahrenheit"
 
@@ -126,17 +148,70 @@ async def test_a_selected_unit_shows_before_the_heater_answers(hass, fake_bt) ->
 async def test_a_failed_write_shows_the_heaters_value_again(hass, fake_bt) -> None:
     proxy = fake_bt.add()
     await setup(hass, make_entry(hass))
-    proxy.connect_gate = hass.loop.create_future()
-
-    task = await call(hass, "switch", "turn_off", {"entity_id": SOUND_SWITCH})
-    assert hass.states.get(SOUND_SWITCH).state == "off"
-
-    proxy.connect_error = BleakError("heater gone")
-    proxy.connect_gate.set_result(None)
+    with held_connect(hass, proxy):
+        task = await call(
+            hass, proxy, "switch", "turn_off", {"entity_id": SOUND_SWITCH}
+        )
+        assert hass.states.get(SOUND_SWITCH).state == "off"
+        proxy.connect_error = BleakError("heater gone")
     with pytest.raises(HomeAssistantError):
         await task
     await hass.async_block_till_done()
     assert hass.states.get(SOUND_SWITCH).state == "on"  # the heater's last report
+
+
+CLIMATE = "climate.dimplex_panel_heater_am6532"
+
+
+def shown(hass) -> tuple[str, str]:
+    state = hass.states.get(CLIMATE)
+    return state.state, state.attributes["preset_mode"]
+
+
+async def test_a_chosen_preset_shows_with_its_mode_before_the_heater_answers(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    await setup(hass, make_entry(hass))
+    before = shown(hass)
+    assert before != ("heat", "eco")
+    proxy.on_write = proxy.values.__setitem__  # the heater keeps what it gets
+
+    with held_connect(hass, proxy):
+        task = await call(
+            hass,
+            proxy,
+            "climate",
+            "set_preset_mode",
+            {"entity_id": CLIMATE, "preset_mode": "eco"},
+        )
+        assert not task.done()
+        assert shown(hass) == ("heat", "eco")
+    await task
+    assert shown(hass) == ("heat", "eco")
+
+
+async def test_a_failed_hvac_mode_shows_the_heaters_mode_and_preset_again(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    await setup(hass, make_entry(hass))
+    before = shown(hass)
+    assert before[0] == "heat"
+    with held_connect(hass, proxy):
+        task = await call(
+            hass,
+            proxy,
+            "climate",
+            "set_hvac_mode",
+            {"entity_id": CLIMATE, "hvac_mode": "auto"},
+        )
+        assert shown(hass) == ("auto", "user_timer")
+        proxy.connect_error = BleakError("heater gone")
+    with pytest.raises(HomeAssistantError):
+        await task
+    await hass.async_block_till_done()
+    assert shown(hass) == before
 
 
 async def test_a_poll_during_the_write_keeps_showing_the_request(hass, fake_bt) -> None:
