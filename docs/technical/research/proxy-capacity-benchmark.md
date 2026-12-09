@@ -7,7 +7,7 @@ Short answer:
 - One proxy runs one connect and pairing at a time. That step is the bottleneck, not the 3 connection slots.
 - An ESP32-S3 sustained 9.5 polls per minute with today's poll and 13.8 with a faster poll (below). A classic ESP32 sustained 7.7 with today's poll.
 - Keeping a third of that free, about 6 heaters per S3 proxy today and about 9 with the faster poll. These are planning estimates from 5 real heaters and short soaks without the startup reads; they are not measured with 6 or 9 heaters (section 6).
-- Measured in daily use: one S3 served 4 heaters with no refusal, through restarts and a long soak (section 6).
+- Measured in daily use: one S3 served 4 heaters through restarts and a 50-hour soak with no refusal; 7 of about 10,800 polls missed and kept the last state ([section 6](#measured-4-heaters-on-one-esp32-s3-in-daily-use-79-dec-2026)).
 - The biggest gains are a faster poll (set connection parameters, send independent reads together) and a shorter connect.
 
 Evidence labels: **MEASURED** = run on real heaters on 2026-12-04/05, and in daily use on 2026-12-07/09; **FIRMWARE** = read in the heater firmware with Ghidra (method in [heater-firmware-ble-analysis.md](heater-firmware-ble-analysis.md)); **SOURCE** = read in the installed ESPHome 2026.11.2 or ESP-IDF configuration; **ESTIMATE** = derived, not measured.
@@ -129,6 +129,8 @@ The living-room ESP32-S3 served AM1382, AM2086, AM6532 and AM8224 with the fast 
 | AM2086 | 2725 | 2 | 2.8 / 8.0 / 19.6 s | 50 (33.9 s) |
 | AM6532 | 2699 | 2 | 3.2 / 9.5 / 18.1 s | 22 (12.4 s) |
 | AM8224 | 2696 | 1 | 3.2 / 9.3 / 19.3 s | 29 (19.6 s) |
+
+Polls counts every finished poll; none failed outright, and "kept last state" counts the polls that missed. 50 hours at 60 s would be about 3,000 polls per heater: Home Assistant's `DataUpdateCoordinator` schedules the next refresh 60 s after the previous one finishes (`_schedule_refresh` in `homeassistant/helpers/update_coordinator.py`), so a heater polls every 60 s plus its poll time, 66.2 s on average here and 65.6 s in the 2-heater baseline below.
 
 - **No refusals.** `Rejected: Resources` (RC-4) appeared 0 times in the restarts and the soak, and the proxy did not reboot. 4 connects failed with status 133 after the link never came up (HCI reason 0x3e) or timed out (0x16); one read failed after a supervision timeout (0x08). Each cost one poll, which kept the last state; the next poll succeeded.
 - **Compared with 2 heaters per proxy** (6 Dec 08:17 to 7 Dec 07:45, same code): connect p50 2.2–2.7 s and p95 about 8 s, no lease waits. Sharing the 2 links among 4 heaters added about 0.5 s at the median, up to 1.5 s at p95, and the lease waits.
