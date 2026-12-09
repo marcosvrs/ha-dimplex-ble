@@ -7,7 +7,7 @@ Short answer:
 - One proxy runs one connect and pairing at a time. That step is the bottleneck, not the 3 connection slots.
 - An ESP32-S3 sustained 9.5 polls per minute with today's poll and 13.8 with a faster poll (below). A classic ESP32 sustained 7.7 with today's poll.
 - Keeping a third of that free, about 6 heaters per S3 proxy today and about 9 with the faster poll. These are planning estimates from 5 real heaters and short soaks without the startup reads; they are not measured with 6 or 9 heaters (section 6).
-- Measured in daily use: one S3 served 4 heaters for 50 hours and through 10 Home Assistant restarts with no refusal (section 6, 7–9 Dec 2026).
+- Measured in daily use: one S3 served 4 heaters with no refusal, through restarts and a long soak (section 6).
 - The biggest gains are a faster poll (set connection parameters, send independent reads together) and a shorter connect.
 
 Evidence labels: **MEASURED** = run on real heaters on 2026-12-04/05, and in daily use on 2026-12-07/09; **FIRMWARE** = read in the heater firmware with Ghidra (method in [heater-firmware-ble-analysis.md](heater-firmware-ble-analysis.md)); **SOURCE** = read in the installed ESPHome 2026.11.2 or ESP-IDF configuration; **ESTIMATE** = derived, not measured.
@@ -146,6 +146,6 @@ The living-room ESP32-S3 served AM1382, AM2086, AM6532 and AM8224 with the fast 
 
 - More than 5 heaters on one proxy; the numbers above 5 are estimates.
 - Firmware variants with more connection slots (`max_connections` 5); not needed once the queue limits links to 2.
-- Commands, OTA, commissioning and the startup reads during the soak.
+- Commands, OTA and commissioning during the controlled soaks. The startup reads ran in the restarts of section 6.
 - The negotiated connection parameters and the proxy's scan timing during connects.
-- Long runs; each soak lasted 3-4 minutes.
+- Long runs with more than 4 heaters. The controlled soaks lasted 3-4 minutes; the daily-use soak in section 6 ran 50 hours with 4.
