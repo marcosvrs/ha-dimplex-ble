@@ -93,6 +93,7 @@ class FakeClient:
         address = self.device.address
         try:
             if self.proxy.connect_gate is not None:
+                self.proxy.connect_held.set()
                 await self.proxy.connect_gate
         except asyncio.CancelledError:
             # Giving up a connect while the link forms orphans it in the controller.
@@ -377,6 +378,8 @@ class FakeProxy:
         self.on_write: Any = None
         self.connect_error: BaseException | None = None
         self.connect_gate: asyncio.Future[None] | None = None
+        # Set when a connect reaches the held ``connect_gate``.
+        self.connect_held = asyncio.Event()
         self.pair_errors: list[BaseException] = []
         self.pair_gate: asyncio.Future[None] | None = None
         self.read_error: BaseException | None = None

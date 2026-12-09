@@ -71,6 +71,9 @@ SETBACK_TEMPERATURE_MAX_C: Final = 19
 # gives the 7 degC default (p. 17) (docs/technical/research/capability-matrix.md).
 AWAY_TEMPERATURE_MIN_C: Final = 7
 AWAY_TEMPERATURE_MAX_C: Final = 18
+# Frost Protect holds 7 degC (PLXE manual p. 18); every switch to it read back
+# a 7 degC setpoint (AM1382, AM6532, AM8224, 2026-12-03 to 2026-12-08).
+FROST_PROTECT_TEMPERATURE_C: Final = 7
 # Room-temperature offset: the Quantum manual (same controller family) documents
 # +/-3.0 degC; ConfigR's encoding itself spans -15.5 to +10.0 degC.
 TEMPERATURE_OFFSET_LIMIT_C: Final = 3.0
