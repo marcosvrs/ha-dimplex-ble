@@ -675,6 +675,8 @@ class FakeBluetooth:
             "custom_components.dimplex_ble.config_flow.DISCOVERY_WINDOW", 0.05
         )
         self.callbacks: list[Any] = []
+        # Set when an advertisement callback is registered.
+        self.registered = asyncio.Event()
         # (address, connectable) of every async_scanner_devices_by_address call.
         self.address_lookups: list[tuple[str, bool]] = []
         monkeypatch.setattr(
@@ -743,6 +745,7 @@ class FakeBluetooth:
         assert hass is self.hass, "bluetooth lookups need the running hass"
         registration = (callback, address)
         self.callbacks.append(registration)
+        self.registered.set()
         # A heater no link holds advertises continuously: every proxy that
         # can hear it reports it shortly after anyone starts listening.
         for proxy in self.proxies:
