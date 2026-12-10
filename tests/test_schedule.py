@@ -77,6 +77,14 @@ def test_parse_decodes_the_configr_defaults() -> None:
     ]
 
 
+def test_fractional_timer_setpoint_survives_save_round_trip() -> None:
+    raw = record(3, 0, "061e091e1505" + USER[12:])
+    periods = parse_schedule_day(raw, 3, 0)
+    assert periods is not None
+    assert periods[0].temperature_c == 21.5
+    assert encode_schedule_day(3, 0, periods) == b"\x01" + raw[1:]
+
+
 def test_parse_sorts_periods_and_keeps_an_empty_day() -> None:
     unsorted = record(3, 1, "120016001400" + "061e091e1300")
     assert [p.temperature_c for p in parse_schedule_day(unsorted, 3, 1)] == [19, 20]
@@ -93,6 +101,7 @@ def test_parse_sorts_periods_and_keeps_an_empty_day() -> None:
         record(2, 0, HOME)[:30],
         record(2, 0, "190000001500"),  # 25:00 is not a time
         record(2, 0, "150008001500"),  # ends before it starts
+        record(2, 0, "08001500150a"),  # not a decimal digit
     ],
 )
 def test_parse_rejects_records_that_are_not_the_requested_day(value) -> None:
@@ -805,6 +814,23 @@ async def test_only_a_complete_read_seeds_the_backup(hass, fake_bt) -> None:
     assert keeper.backup["user_timer"][5] is not None
 
     await coordinator.timers.async_restore("user_timer")
+
+
+async def test_restore_all_refuses_fractional_backup_before_writing(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    backup = coordinator.timers.keeper.backup
+    programme = next(reversed(backup))
+    backup[programme][6] = (SchedulePeriod(time(8), time(9), 21.5),)
+    proxy.events.clear()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.timers.async_restore()
+
+    assert err.value.translation_key == "fractional_schedule_restore"
+    assert schedule_writes(proxy) == []
 
 
 async def test_a_newer_save_wins_over_an_older_waiting_change(hass, fake_bt) -> None:

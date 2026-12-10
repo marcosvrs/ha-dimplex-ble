@@ -184,8 +184,22 @@ class TimerProgrammes:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="no_schedule_backup"
             )
-        for name in presets:
-            days = {d: p for d, p in enumerate(backup[name]) if p is not None}
+        restores = {
+            name: {d: p for d, p in enumerate(backup[name]) if p is not None}
+            for name in presets
+        }
+        # Preserve fractional values in backups, but never round them or write
+        # an unverified payload. Check all programmes before the first write.
+        if any(
+            not float(period.temperature_c).is_integer()
+            for days in restores.values()
+            for periods in days.values()
+            for period in periods
+        ):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="fractional_schedule_restore"
+            )
+        for name, days in restores.items():
             await self.async_save(name, days)
 
     def _store_days(

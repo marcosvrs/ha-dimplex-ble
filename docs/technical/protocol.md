@@ -1,6 +1,6 @@
 # Bluetooth GATT protocol
 
-This page lists every Bluetooth Low Energy (BLE) Generic Attribute Profile (GATT) characteristic the integration uses. The heaters are Dimplex PLX050E and PLX075E Series C panel heaters. It also lists the characteristics the integration deliberately leaves alone and the ones nobody has decoded. The firmware update channel is described in [Firmware update](firmware-update.md).
+This page lists the Bluetooth Low Energy (BLE) Generic Attribute Profile (GATT) characteristics the integration uses on Dimplex PLX050E and PLX075E Series C panel heaters. For the complete device-side table and handlers recovered from the PLX050E firmware, see the [EP4213 UI 5.0 communication catalog](research/ep4213-communications.md). The firmware update channel is described in [Firmware update](firmware-update.md).
 
 ## Conventions on this page
 
@@ -46,7 +46,7 @@ The integration checks each characteristic's GATT properties before it touches t
 - **Write**: only when the characteristic has `write` or `write-without-response`. The integration writes with response whenever `write` is present.
 - **Selector read**: a write of a selector, then a read of the same characteristic. Both run inside one link operation.
 - **Read then write**: some records are read and rewritten inside one link operation. A change made on the heater since the last poll is kept.
-- **Metadata**: the `dimplex_ble.get_gatt_services` action returns service and characteristic UUIDs with their properties. It reads no values.
+- **Metadata**: the `dimplex_ble.get_gatt_services` action returns discovered UUIDs and properties, labels exact matches in the EP4213 registry as `ep4213_name`, and lists discovered descriptors. It does not read the listed values or infer capabilities from a label.
 
 ## Connection and pairing
 
@@ -79,26 +79,26 @@ The table lists every characteristic the integration reads or writes. Details fo
 | `0/0x1001` | HeatingMode | 6 | Read, write | See [Heating mode](#heating-mode-and-presets) | Climate HVAC mode and presets, Operating mode sensor | Verified on AM6532 and AM2086, 2026-11-24 |
 | `0/0x1002` | ScheduleAndSetTemperature | 31 | Selector read, write | See [Timer programmes](#timer-programmes) | Three calendars, `get_schedule`, `set_schedule`, `restore_schedule` | Read verified on all four heaters, 2026-11-24; save verified on AM2086, 2026-11-25 |
 | `0/0x1005` | TemperatureUnit | 1 | Read, write | `00` Celsius, `01` Fahrenheit | Temperature unit select | Fahrenheit write and readback verified on AM6532 ([capability matrix](research/capability-matrix.md)) |
-| `0/0x1006` | SetpointRange | 4 | Read | `[min °C, 0, max °C, 0]`; AM6532 reads `07 00 1e 00` (7 to 30 °C) | Climate minimum and maximum; range check for every setpoint, Boost temperature and schedule temperature | Read verified on AM6532, 2026-11-19; writes acknowledged but not applied on AM2086, 2026-11-24 |
+| `0/0x1006` | SetpointRange | 4 | Read | `[min whole °C, min tenths, max whole °C, max tenths]`; AM6532 reads `07 00 1e 00` (7 to 30 °C) | Climate minimum and maximum; range check for every setpoint, Boost temperature and schedule temperature | Read verified on AM6532, 2026-11-19; writes acknowledged but not applied on AM2086, 2026-11-24 |
 | `0/0x1007` | OpenWindowDetection | 9 read, 1 written | Read, write | Read: byte 0 `00` off or `01` on, then 8 zero bytes. Write: one byte `00` or `01` | Open window detection switch | Write and readback verified on AM2086 ([capability matrix](research/capability-matrix.md)) |
 | `0/0x1008` | PreEmptiveHeating | 1 | Read, write | `00` off, `01` on | Pre-emptive heating switch (Adaptive Start in the manual) | Write and readback verified on AM2086 ([capability matrix](research/capability-matrix.md)) |
-| `0/0x100D` | AdvanceHeating | 1 | Read, write | `00` off, `01` on. ConfigR also defines `02` to `06`, `0x0C` to `0x0F` and `0x81` to `0x8D`; the integration reads those as unknown | Advance switch, refused outside a timer programme and during Away | Verified on AM2086, 2026-11-24 |
+| `0/0x100D` | AdvanceHeating | 1 | Read, write | `00` off, `01` on. UI 5.0 can return a Boost band in this byte, but its Advance setter acts only on `00` and `01` | Advance switch, refused outside a timer programme and during Away | Verified on AM2086, 2026-11-24 |
 | `0/0x1011` | ErrorStatus | 1 | Read | Unsigned integer. `0` is no error; codes 20 to 61 follow the PLXE Series C manual, Issue 7, page 26 | Error code sensor | `00` read on AM6532, 2026-11-19 |
 | `0/0x1016` | Setback | 2 | Read, then write | See [Setback](#setback) | Setback switch, Setback temperature number | Verified on AM2086: on and off 2026-11-24, temperature 2026-11-25 |
-| `0/0x1023` | CurrentSetTemperature | 2 | Read, write | `[°C, 0]`, whole degrees; read as little-endian 16-bit; `0` reads as unknown | Climate target temperature; Boost start | Whole-degree writes verified ([capability matrix](research/capability-matrix.md)) |
+| `0/0x1023` | CurrentSetTemperature | 2 | Read, write | `[whole °C, tenths]`; `00 00` reads as unknown. HA still writes whole degrees | Climate target temperature; Boost start | Whole-degree writes verified ([capability matrix](research/capability-matrix.md)) |
 | `0/0x1027` | RunbackTime | 2 | Read, write | Boost minutes left, little-endian 16-bit | Boost preset | Verified on AM2086, 2026-11-25 |
 | `0/0x1028` | RunbackSetpoint | 2 | Read, write | `[°C, 0]`; `0` or a nonzero second byte reads as unknown | Boost temperature number; Boost start | Verified on AM2086, 2026-11-25 |
 | `0/0x102A` | AwayMode | 7 | Read, then write | See [Away](#away) | Away preset, Away return time, Away temperature | Verified on AM6532 and AM2086, 2026-11-24 |
 | `1/0x0002` | Trac | 3 | Selector read | Selector `1`. Reply `[1, active, output %]`: active `00` or `01`, output 0 to 100 | Climate HVAC action, Output power sensor, Calculated power sensor, Estimated energy sensor | Verified on AM6532: `01 01 64` while heating, `01 00 00` idle |
 | `1/0x0008` | TemperatureSensor | 3 | Selector read | Selector `1` room, `2` LCD. Reply `[selector, whole °C, tenths 0 to 9]` | Climate current temperature (selector 1), LCD temperature sensor (selector 2) | Verified on AM6532, 2026-11-19: room `01 13 08` (19.8 °C), LCD `02 1d 01` (29.1 °C) |
-| `1/0x300E` | Esp32OtaEnable | 1 | Write during an update only | `01` update mode, `00` normal | Firmware update | See [Firmware update](firmware-update.md#update-mode-switch) |
-| `2/0x0005` | Sound | 3 | Read, write | `[on, tone, volume]`. The integration accepts only `[00 or 01, 00, 00]` and writes `[on, 00, 00]` | Sound switch | Verified ([capability matrix](research/capability-matrix.md)) |
+| `1/0x300E` | Esp32OtaEnable | 1 | Write during an update only | `01` requests update mode; the UI 5.0 handler does not act on `00` | Firmware update | See [Firmware update](firmware-update.md#update-mode-switch) |
+| `2/0x0005` | Sound | 3 | Read, write | `[on, 00, 00]` on UI 5.0. ConfigR defines tone and volume in bytes 1–2, but the firmware only applies byte 0 | Sound switch | Verified ([capability matrix](research/capability-matrix.md)) |
 | `2/0x1019` | SpConfig | 1 | Read, write | Signed tenths of °C: a byte up to 100 is `+b/10`, a larger byte is `(b − 256)/10`. The integration writes within ±3.0 °C in 0.1 °C steps | Temperature offset number, disabled by default | ±3.0 °C verified on AM2086, 2026-11-24 |
 | `3/0x000A` | PowerLoading | 8 | Read | See [Power loading](#power-loading) | Rated power sensor; Calculated power and Estimated energy sensors | First word verified on AM6532, 2026-11-19 |
 | `3/0x2001` | SwVersion | 3 | Selector read | Selector `1` (UI). Reply `[1, major, minor]` | Installed firmware version on the device page and the Firmware update entity | Verified on AM2086 and AM6532: `01 01 07` (1.7); `01 05 00` (5.0) on AM2086 after the update of 2026-11-25 |
 | `3/0x2002` | Gdid | 6 | Read | See [Identity](#identity) | Appliance ID for the firmware lookup | Verified on AM2086, 2026-11-25 |
 | `3/0x2005` | HeaterType | ASCII, zero padded | Read | `PLX050E;C;` | Device model `PLX050E Series C` | Verified on AM6532, 2026-11-19 |
-| `3/0x2009` | none | 1 | Read | RF firmware revision, one unsigned byte | Device page firmware text | `05` on all four heaters |
+| `3/0x2009` | none | 1 | Read | One-byte master EMS field in UI 5.0 | Device page firmware text, labeled EMS | `05` on all four heaters; precise RF version relationship not established |
 | `3/0x200A` | EpIdentifier | 6 | Read | ASCII product code, `EP4213` | Firmware file check | Verified on AM6532, 2026-11-19 |
 | `00060001-f8ce-11e4-abf4-0002a5d5c51d` | Esp32CommandParameter | 506 read at idle | Write, notify during an update only | Update frames | Firmware update | See [Firmware update](firmware-update.md#ble-update-sequence) |
 
@@ -210,7 +210,7 @@ ConfigR writes only the low byte of `0/0x1027` followed by `00`. For 1 to 240 mi
 
 The minute comes before the hour. AM6532 read `00 1a 0b 11 30 06 07` on 2026-11-19: inactive, 2026-11-17 06:48, 7 °C.
 
-- **Any write enters Away**: byte 0 `00` with a future return time entered Away. So did a return time equal to now (AM2086, 2026-11-24 18:44 and 18:48).
+- **Activation varies with state and firmware**: byte 0 `00` with a future return time entered Away in the 2026-11-24 AM2086 test. UI 5.0 has a state-dependent cancellation branch and checks the date when activating. The integration uses byte 0 `01` to start and confirms the mode after a separate mode write to leave.
 - **Start Away**: the climate `away` preset or the Away return time entity writes byte 0 `01` and the return time. The integration reads the live record first and keeps its temperature.
 - **Return time for the preset**: the last return time still in the future. Without one, the preset is refused and the return time entity must be set.
 - **Away temperature**: writable only while Away is active, 7 to 18 °C. The integration rewrites the live record with the same return time. The bounds come from the Dimplex cloud client; the 7 °C default is in the PLXE manual, page 17.
@@ -227,7 +227,7 @@ The minute comes before the hour. AM6532 read `00 1a 0b 11 30 06 07` on 2026-11-
 | 0 | `00` select or read, `01` save |
 | 1 | Programme, `01` to `03` |
 | 2 | Day, `00` Monday to `06` Sunday |
-| 3 + 6i, i = 0 to 3 | Period i: start hour, start minute, end hour, end minute, temperature °C, `00` |
+| 3 + 6i, i = 0 to 3 | Period i: start hour, start minute, end hour, end minute, temperature whole °C, tenths byte. HA preserves tenths on read and in backups; schedule writes require whole degrees. |
 | 27 to 30 | Padding, `00` |
 
 - **Read**: write `[00, programme, day]`, then read 31 bytes. The integration reads 21 days per heater and discards a record whose programme or day differs from the request.
@@ -245,7 +245,7 @@ Four group 3 characteristics identify the heater. None of them is ever written.
 - **`3/0x2002` appliance ID**: ConfigR `Gdid`, the Glen Dimplex ID (GDID). 6 bytes, stored byte-reversed. The label form is the 6 bytes reversed and printed as 12 uppercase hexadecimal digits. An all-zero value reads as unknown. The integration reads it on the 5-minute settings schedule and uses it only for the firmware lookup. AM2086's value matched its label on 2026-11-25. Diagnostics never show it.
 - **`3/0x2005` model**: ASCII `PLX050E;C;` with zero padding. The integration shows `PLX050E Series C`. Reading the single letter as the product series is an inference.
 - **`3/0x200A` product code**: ASCII `EP4213`. The firmware update refuses an image whose EP number does not match it.
-- **`3/0x2009` RF revision**: one byte, `05` on all four heaters. The device page shows it with the UI version from `3/0x2001`.
+- **`3/0x2009` master EMS field**: one byte, `05` on all four heaters. The device page labels it EMS rather than claiming it is the RF firmware version.
 
 ## Power loading
 
@@ -276,7 +276,7 @@ The integration has no code path that writes these characteristics. Some of them
 | `3/0x2007` | EncKey | Security material, 16 bytes. Never read or written |
 | `3/0x2008` | AuthKey | Security material, 16 bytes. Never read or written |
 | `2/0x1033` | Security | PIN lock state and 32 random bytes. Absent on AM6532 |
-| `0/0x1012` to `0/0x1015` | none (ConfigR's split schedule writes for MTU 20 or less) | Never read: a read of `0/0x1012` drops the link on PLXE heaters |
+| `0/0x1012` to `0/0x1015` | Split schedule event slots | A read of `0x1012` or `0x1014` previously dropped the link. The integration uses the whole day at `0x1002`; UI 5.0's disconnect request is `2/0x700F` |
 | `0/0x1006` | SetpointRange | Read only. Five writes on AM2086 were acknowledged and never applied (2026-11-24) |
 | `0/0x1001` mode `06` | HeatingMode Standby | A Standby write was accepted and ignored on AM2086 (2026-11-25). No climate Off mode exists |
 | `3/0x2002` | Gdid | Read only. ConfigR marks it read and write |
@@ -286,28 +286,14 @@ The integration has no code path that writes these characteristics. Some of them
 | `1/0x1010` | EolTest | Factory test. Not read or written |
 | `0/0x7026` | ActivateProduct | One-time activation that leaves the product in manual mode. Absent on AM6532 |
 | `0/0x7020` | ButtonPressOperation | Button mapping, includes a pairing trigger. Absent on AM6532 |
-| `0/0x1017` | Runback | Not needed for Boost. AM6532 reads `01 7c` |
+| `0/0x1017` | Runback | UI 5.0's Max Boost Duration setting, not a start/stop flag. HA reads it on the Boost connection before writing the countdown and target, and rejects requests above a recognized ceiling. It does not poll or change the setting |
 | `1/0x100E` | OtaEnable | The older, non-ESP32 update path. Absent on AM6532 |
 
 Sources: [ConfigR entity gap](research/configr-entity-gap.md) and the [capability matrix](research/capability-matrix.md).
 
-## Unknown characteristics
+## Other characteristics
 
-The AM6532 inventory of 2026-11-19 holds these characteristics with no decoded meaning. The integration does not read them.
-
-- **`0/0x1003`**: mirrors `0/0x1023`, `12 00` at an 18 °C target
-- **`1/0x0001`**: `[selector, R, G, B]`, a backlight colour candidate
-- **`1/0x0007`**: ConfigR LastKeyPressValue, a transient key event (`Auto=21`, `Off=22`, `Manual=23`)
-- **`2/0x100A`, `2/0x100B`, `2/0x100F`, `2/0x1018`**: one byte each
-- **`2/0x700F`**: a disconnect address in some ConfigR profiles
-- **`3/0x1022`, `3/0x1029`, `3/0x1050`**: unnamed; `3/0x1029` repeats the backlight bytes
-- **`3/0x2003`, `3/0x200B`, `3/0x200C`, `3/0x200F`**: unnamed
-- **`3/0x2004`**: ConfigR Brand, `<Dimplex>` with padding
-- **`3/0x200D`**: `PGLHS600`, a board or software code
-- **`0/0x1001` bytes 2 to 5**: ConfigR names them; the heater's use outside Boost is unknown
-- **`3/0x000A` bytes 2 to 3**: the second power word
-
-Raw values: [capability matrix](research/capability-matrix.md#complete-live-am6532-gatt-inventory).
+The [firmware catalog](research/ep4213-communications.md#characteristic-catalog) maps every captured characteristic, including firmware-only labels, absent or gated write handlers, and diagnostic values the integration does not use. Raw values from earlier captures are in the [capability matrix](research/capability-matrix.md#complete-live-am6532-gatt-inventory).
 
 ## Where the archive differs from the code
 
@@ -315,7 +301,7 @@ The research archive records the state at the time of writing. The code is the c
 
 - **GDHV alias group**: [ConfigR entity gap](research/configr-entity-gap.md) gives the alias service as `000(G+1)`. The code uses `000G` for both the service and the characteristic.
 - **Away record size**: the [capability matrix](research/capability-matrix.md) catalogue lists `0/0x102A` as 8 bytes. The code parses and writes 7 bytes, which matches the 7-byte AM6532 read.
-- **Away activation**: the capability matrix says activation requires a future return time. Any write enters Away; the code follows the ledger result of 2026-11-24.
+- **Away activation**: the capability matrix generalized a future-date check; the ledger observed entry from an inactive record in one state. Neither describes every UI 5.0 branch. See [Away](#away).
 - **Clock cadence**: the capability matrix and the clock research mention an hourly check on a held link. Held links were removed on 2026-11-25; the code checks once per connection.
 - **Schedule MTU**: [schedule format](research/schedule-format.md) says proxies use a 517-byte MTU. In the code only the uncached update connect gets 517; cached connects stay at 23.
 - **Setting status**: the capability matrix lists `0/0x100D`, `0/0x1016`, `2/0x1019` and `0/0x1028` as read only or unverified. All four are now written and verified.

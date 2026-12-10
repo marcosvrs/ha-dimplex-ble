@@ -119,19 +119,72 @@ def no_settle(monkeypatch) -> None:
 # --- The writes, over the real link and coordinator -------------------------
 
 
+@pytest.mark.parametrize(
+    ("ceiling", "minutes", "expected"),
+    [
+        (None, 30, 30),
+        (b"\x01\x6a", 60, 60),
+        (b"\x01\x67", 15, 15),
+        (b"\x01\x00", 60, 60),
+        (b"\x00\x67", 60, 60),
+        (b"\x01\x67\x00", 60, 60),
+    ],
+)
 async def test_start_writes_minutes_then_the_setpoint_in_one_link(
-    hass, fake_bt
+    hass, fake_bt, ceiling, minutes, expected
 ) -> None:
     proxy = heater(fake_bt.add(), FROST)
+    if ceiling is not None:
+        proxy.services.add((0, 0x1017))
+        proxy.values[(0, 0x1017)] = ceiling
     coordinator = await setup(hass, make_entry(hass))
     proxy.events.clear()
 
-    await coordinator.async_start_boost(30, 22)
+    await coordinator.async_start_boost(minutes, 22)
 
-    assert writes(proxy) == [("1027", b"\x1e\x00"), ("1023", b"\x16\x00")]
-    assert coordinator.data.boost_minutes_left == 30
+    transaction = [
+        (e[0], e[1][4:8])
+        for e in proxy.events
+        if e[0] in ("read", "write") and e[1][4:8] in ("1017", "1027", "1023")
+    ]
+    if ceiling is not None:
+        assert transaction[:3] == [
+            ("read", "1017"),
+            ("write", "1027"),
+            ("write", "1023"),
+        ]
+
+    assert writes(proxy) == [
+        ("1027", expected.to_bytes(2, "little")),
+        ("1023", b"\x16\x00"),
+    ]
+    assert coordinator.data.boost_minutes_left == expected
     assert coordinator.data.boost_temperature_c == 22
     assert coordinator.data.operating_mode_hex == "020000020000"
+
+
+async def test_start_above_the_heater_limit_never_writes(hass, fake_bt) -> None:
+    proxy = heater(fake_bt.add(), FROST)
+    proxy.services.add((0, 0x1017))
+    proxy.values[(0, 0x1017)] = b"\x01\x7c"
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.values[(0, 0x1017)] = b"\x01\x67"  # Changed on the heater since setup.
+    proxy.events.clear()
+    reported: list[int | None] = []
+    remove_listener = coordinator.async_add_listener(
+        lambda: reported.append(coordinator.data.boost_minutes_left)
+    )
+
+    try:
+        with pytest.raises(ServiceValidationError) as err:
+            await coordinator.async_start_boost(60, 22)
+    finally:
+        remove_listener()
+
+    assert err.value.translation_key == "boost_exceeds_heater_limit"
+    assert err.value.translation_placeholders == {"minutes": "30"}
+    assert writes(proxy) == []
+    assert 60 not in reported
 
 
 async def test_a_mode_write_ends_boost_first_and_reads_the_result(

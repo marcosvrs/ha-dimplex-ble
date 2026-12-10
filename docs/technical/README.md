@@ -19,6 +19,7 @@ The archive in [research](research) holds the dated evidence the references cite
 | --- | --- |
 | [investigation-2026-11-24](research/investigation-2026-11-24) | Pairing, bond and stall investigation: the evidence ledger, the final report and the design addendum for the PIN responder |
 | [design-review-2026-11-18](research/design-review-2026-11-18) | Review of the climate entity design |
+| [ep4213-communications.md](research/ep4213-communications.md) | EP4213 UI 5.0 firmware BLE read/write and notification catalog, internal transport boundaries and integration coverage |
 | [heater-firmware-ble-analysis.md](research/heater-firmware-ble-analysis.md) | Heater firmware 5.0 Bluetooth behaviour (reverse engineered) and the bench reproduction of the leaked proxy link behind the stalls |
 | [esphome-ble-findings.md](research/esphome-ble-findings.md) | ESPHome and ESP-IDF Bluetooth findings: connection lifecycle, proxy capacity, bonding |
 | [capability-matrix.md](research/capability-matrix.md) | Field-by-field capability boundary for the PLX050E Series C, with live reads |

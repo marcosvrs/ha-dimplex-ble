@@ -62,7 +62,7 @@ def snapshot(
     trac_output_power_percent=None,
     product_code=None,
     ui_version=None,
-    rf_firmware_revision=None,
+    master_ems=None,
     away_active=None,
     away_until=None,
     away_target_temperature_c=None,
@@ -87,7 +87,7 @@ def snapshot(
         trac_output_power_percent=trac_output_power_percent,
         product_code=product_code,
         ui_version=ui_version,
-        rf_firmware_revision=rf_firmware_revision,
+        master_ems=master_ems,
         away_active=away_active,
         away_until=away_until,
         away_target_temperature_c=away_target_temperature_c,
@@ -139,7 +139,7 @@ def test_rule_entity_device_identity_is_stable_and_does_not_expose_proxy(hass):
             model="PLX050E;C;",
             product_code="EP4213",
             ui_version="1.7",
-            rf_firmware_revision=5,
+            master_ems=5,
         ),
     )
     entity = DimplexClimate(coordinator)
@@ -150,7 +150,7 @@ def test_rule_entity_device_identity_is_stable_and_does_not_expose_proxy(hass):
     assert entity.device_info.manufacturer == MANUFACTURER == "Dimplex"
     assert entity.device_info.model == "PLX050E Series C"
     assert entity.device_info.model_id == "PLX050E"
-    assert entity.device_info.sw_version == "UI 1.7 / RF 5"
+    assert entity.device_info.sw_version == "UI 1.7 / EMS 5"
     assert PROXY not in str(entity.device_info)
 
 

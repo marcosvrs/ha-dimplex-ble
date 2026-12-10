@@ -11,6 +11,7 @@ class FakeChar:
     def __init__(self, uuid: str, properties: list[str]) -> None:
         self.uuid = uuid
         self.properties = properties
+        self.descriptors: list = []
 
 
 class FakeService:

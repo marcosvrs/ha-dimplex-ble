@@ -89,7 +89,7 @@ class DimplexScheduleCalendar(DimplexEntity, CalendarEntity):
                             end=ends,
                             # The end in the title: more-info and the month
                             # view show only the start time.
-                            summary=f"{period.temperature_c} °C until "
+                            summary=f"{period.temperature_c:g} °C until "
                             f"{period.end:%H:%M}",
                         )
                     )

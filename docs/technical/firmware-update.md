@@ -139,12 +139,7 @@ The transfer runs on a fresh link that bypasses the service cache. The rows need
 
 ## Update mode switch
 
-`1/0x300E` (ConfigR `Esp32OtaEnableParameter`) switches the heater between normal operation and update mode. It is one byte.
-
-| Value | Meaning |
-|---|---|
-| `01` | Update mode for the UI image |
-| `00` | Normal operation |
+`1/0x300E` (ConfigR `Esp32OtaEnableParameter`) is a one-byte mode field. On UI 5.0, writing `01` requests update mode. The integration still sends `00` as best-effort cleanup, but the 5.0 write handler does not clear the state on that value. See the [device-side trace](research/ep4213-communications.md#ota-standard-gatt-and-advertising).
 
 The heater reads `00` at rest (AM6532 2026-11-19, AM2086 2026-11-25).
 
@@ -172,7 +167,7 @@ ConfigR uses row command `0x37` for Zigbee products only. Panel heaters use `0x3
 
 ### Captured frames
 
-These frames come from the read-only handshake on AM2086 at 2026-11-25 12:31 UTC, with no image data sent ([OTA research](research/ota-research.md#live-handshake-2026-11-25-1231-utc-am2086-no-image-data)).
+These frames come from the handshake on AM2086 at 2026-11-25 12:31 UTC, with no image data sent ([OTA research](research/ota-research.md#live-handshake-2026-11-25-1231-utc-am2086-no-image-data)).
 
 ```text
 EnterOTA (size 906,848): 01 38 0d 00 34 32 31 33 00 00 ff 00 00 60 d6 0d 00 97 17
@@ -180,7 +175,7 @@ Reply after 0.1 s:       01 00 e8 17
 ExitOTA:                 01 3b 00 00 ad 17
 ```
 
-ExitOTA without rows and verify got no reply in 30 seconds. Writing `300E = 00` then returned the heater to normal operation.
+ExitOTA without rows and verify got no reply in 30 seconds. After ExitOTA and the cleanup write, the heater was back in normal operation. UI 5.0 handles ExitOTA without an application reply; the observation does not establish that the cleanup write ended update mode.
 
 ### Image checksum
 
@@ -243,7 +238,7 @@ When the version never matches, the install fails with "firmware not confirmed" 
 An interrupted transfer should leave the old firmware running. This is an inference from the image and the ESP32 OTA model, not a test on real hardware.
 
 - **Spare slot**: the running app performs the update. Its image contains `esp_ota_begin`, `esp_ota_end` and `esp_ota_set_boot_partition`. An ESP32 app cannot overwrite the partition it runs from, so the image goes to the other slot.
-- **Boot switch**: the boot partition changes only after `esp_ota_end` validates the whole image.
+- **Boot switch**: on UI 5.0 a matching CRC produces a reply before finalization. The application calls the ESP-IDF boot-partition selection API, then ends the OTA session and restarts. The reply does not confirm the next boot.
 - **Image hash**: the image carries an appended SHA-256 that the bootloader checks. The integration checks the same hash before it sends anything.
 - **Not settled**: whether the heater rolls back after a valid image that fails at runtime. No interrupted transfer was tried on a real heater.
 

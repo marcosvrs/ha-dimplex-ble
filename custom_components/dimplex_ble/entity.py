@@ -25,8 +25,8 @@ def device_info_for_coordinator(coordinator: DimplexCoordinator) -> DeviceInfo:
     if data is not None:
         if data.ui_version is not None:
             software_versions.append(f"UI {data.ui_version}")
-        if data.rf_firmware_revision is not None:
-            software_versions.append(f"RF {data.rf_firmware_revision}")
+        if data.master_ems is not None:
+            software_versions.append(f"EMS {data.master_ems}")
     return DeviceInfo(
         identifiers={(DOMAIN, format_mac(coordinator.link.address))},
         connections={(dr.CONNECTION_BLUETOOTH, format_mac(coordinator.link.address))},

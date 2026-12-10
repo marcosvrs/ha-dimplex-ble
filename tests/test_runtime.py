@@ -412,6 +412,7 @@ async def test_get_gatt_services_action(hass, fake_bt) -> None:
         return_response=True,
     )
     assert response["services"][0]["uuid"] == "00000000-0003-1000-8000-00805f9b34fb"
+    assert response["services"][0]["characteristics"][0]["ep4213_name"] == "heater_type"
 
     proxy.clients[0].is_connected = False
     proxy.connect_error = TimeoutError()

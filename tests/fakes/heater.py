@@ -37,7 +37,7 @@ ROOM_TEMPERATURE_OFFSET: GattAddress = (2, 0x1019)
 POWER_LOADING: GattAddress = (3, 0x000A)
 UI_VERSION: GattAddress = (3, 0x2001)
 HEATER_TYPE: GattAddress = (3, 0x2005)
-RF_VERSION: GattAddress = (3, 0x2009)
+MASTER_EMS: GattAddress = (3, 0x2009)
 PRODUCT_CODE: GattAddress = (3, 0x200A)
 
 # protocol.md "Boost": the heater ignores a length above 240 minutes.
@@ -66,7 +66,7 @@ SMP_CONFIRM_VALUE_FAILED = 81
 
 # Characteristics the integration may only read.
 _READ_ONLY = frozenset(
-    {HEATER_TYPE, PRODUCT_CODE, RF_VERSION, POWER_LOADING, ERROR_STATUS}
+    {HEATER_TYPE, PRODUCT_CODE, MASTER_EMS, POWER_LOADING, ERROR_STATUS}
 )
 
 
@@ -131,7 +131,7 @@ class FakeHeater:
         self.registers: dict[GattAddress, bytes] = {
             HEATER_TYPE: b"QRAD100E",
             PRODUCT_CODE: b"AM6532",
-            RF_VERSION: b"\x02\x00",
+            MASTER_EMS: b"\x02",
             POWER_LOADING: (1000).to_bytes(2, "little") + b"\x00\x00",
             SETPOINT: bytes((target_temperature, 0)),  # protocol.md 0/0x1023: [degC, 0]
             SETPOINT_RANGE: bytes((5, 0, 30, 0)),

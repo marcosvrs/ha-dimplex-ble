@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from types import SimpleNamespace
 
 import pytest
 from bleak.exc import BleakError
@@ -18,6 +19,7 @@ from conftest import (
     heater_services,
     pair_failure,
 )
+from fakes.gatt import FakeChar, FakeService
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.dimplex_ble import link as link_module
@@ -38,6 +40,7 @@ from custom_components.dimplex_ble.link import (
     HeaterLink,
 )
 from custom_components.dimplex_ble.protocol import (
+    OTA_COMMAND_UUID,
     ROOM_TEMPERATURE,
     TRAC,
     UI_VERSION,
@@ -850,14 +853,39 @@ async def test_a_failed_services_listing_names_itself(hass, fake_bt) -> None:
 
 
 async def test_gatt_services_list_each_characteristic_uuid(hass, fake_bt) -> None:
-    fake_bt.add()
+    proxy = fake_bt.add()
+    ota = FakeService("00060000-f8ce-11e4-abf4-0002a5d5c51d")
+    command = FakeChar(OTA_COMMAND_UUID, ["write", "notify"])
+    command.descriptors.append(
+        SimpleNamespace(uuid="00002902-0000-1000-8000-00805f9b34fb")
+    )
+    ota.characteristics.append(command)
+    proxy.services.services[ota.uuid] = ota
 
     services = await make_link(hass).async_gatt_services()
 
     assert services[0]["characteristics"][0] == {
         "uuid": "00002005-0000-1000-8000-00805f9b34fb",
         "properties": ["read", "write"],
+        "ep4213_name": "heater_type",
     }
+    assert services[-1] == {
+        "uuid": ota.uuid,
+        "characteristics": [
+            {
+                "uuid": OTA_COMMAND_UUID,
+                "properties": ["write", "notify"],
+                "ep4213_name": "ota_command",
+                "descriptors": [
+                    {
+                        "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                        "ep4213_name": "ota_reply_configuration",
+                    },
+                ],
+            },
+        ],
+    }
+    assert not any(event[0] in ("read", "write") for event in proxy.events)
 
 
 async def test_read_then_write_returns_the_written_payload_unless_read_back(

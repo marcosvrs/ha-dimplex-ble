@@ -12,7 +12,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.client import BaseBleakClient
@@ -24,7 +24,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
-from . import ota, responder
+from . import ep4213, ota, responder
 from .const import DOMAIN, PROXY_LINKS
 from .errors import (
     CharacteristicError,
@@ -34,22 +34,28 @@ from .errors import (
     pair_error_code,
 )
 from .protocol import (
+    BOOST_REMAINING,
     CLOCK,
+    MAX_BOOST_DURATION,
     OTA_COMMAND_UUID,
     OTA_ENABLE,
     ROOM_TEMPERATURE,
     SCHEDULE,
     SCHEDULE_DAYS,
+    SETPOINT,
     SNAPSHOT_FIELDS,
     TRAC,
     UI_VERSION,
     GattAddress,
     HeaterSnapshot,
     SchedulePeriod,
+    encode_boost_minutes,
     encode_clock,
     encode_schedule_request,
+    encode_setpoint,
     gatt_uuid_candidates,
     parse_clock,
+    parse_max_boost_minutes,
     parse_schedule_day,
     parse_snapshot,
 )
@@ -80,11 +86,43 @@ CONNECTION_PARAMS_TIMEOUT_S = 5.0
 _LOGGER = logging.getLogger(__name__)
 
 
+class GattDescriptorInfo(TypedDict):
+    """Descriptor metadata; never reads values."""
+
+    uuid: str
+    ep4213_name: str | None
+
+
 class GattCharacteristicInfo(TypedDict):
     """Characteristic metadata returned by the get_gatt_services action."""
 
     uuid: str
     properties: list[str]
+    ep4213_name: NotRequired[str]
+    descriptors: NotRequired[list[GattDescriptorInfo]]
+
+
+def _characteristic_info(
+    service_uuid: str, char: BleakGATTCharacteristic
+) -> GattCharacteristicInfo:
+    info: GattCharacteristicInfo = {
+        "uuid": char.uuid,
+        "properties": list(char.properties),
+    }
+    key = (service_uuid.lower(), char.uuid.lower())
+    if name := ep4213.GATT_NAMES.get(key):
+        info["ep4213_name"] = name
+    if char.descriptors:
+        info["descriptors"] = [
+            {
+                "uuid": descriptor.uuid,
+                "ep4213_name": ep4213.DESCRIPTOR_NAMES.get(
+                    (*key, descriptor.uuid.lower())
+                ),
+            }
+            for descriptor in char.descriptors
+        ]
+    return info
 
 
 class GattServiceInfo(TypedDict):
@@ -487,6 +525,23 @@ class HeaterLink:
                 await _write(client, address, payload)
         _LOGGER.debug("GATT %s %s ok", self.address, op)  # pragma: no mutate
 
+    async def async_start_boost(
+        self, minutes: int, temperature_c: int, on_accepted: Callable[[], None]
+    ) -> int | None:
+        """Check the live ceiling, then show and write Boost, or return the limit."""
+        duration = encode_boost_minutes(minutes)
+        target = encode_setpoint(temperature_c)
+        async with self._operation("start boost") as client:
+            limit = parse_max_boost_minutes(
+                await _read_optional(client, MAX_BOOST_DURATION)
+            )
+            if limit is not None and minutes > limit:
+                return limit
+            on_accepted()
+            await _write(client, BOOST_REMAINING, duration)
+            await _write(client, SETPOINT, target)
+        return None
+
     async def async_save_schedule(
         self,
         programme: int,
@@ -510,7 +565,7 @@ class HeaterLink:
                 {
                     "uuid": service.uuid,
                     "characteristics": [
-                        {"uuid": char.uuid, "properties": list(char.properties)}
+                        _characteristic_info(service.uuid, char)
                         for char in service.characteristics
                     ],
                 }
