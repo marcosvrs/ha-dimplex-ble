@@ -8,6 +8,7 @@ and into the recorder's ``call_service`` events.
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, Protocol
 
 from aioesphomeapi import DeviceInfo, UserService
@@ -16,7 +17,9 @@ from aioesphomeapi.core import APIConnectionError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.util.hass_dict import HassKey
 
+from .const import DOMAIN, UPDATE_INTERVAL
 from .errors import HeaterUnavailableError, ResponderMissingError
 
 if TYPE_CHECKING:
@@ -34,6 +37,7 @@ _LOGGER = logging.getLogger(__name__)
 # with its arguments, at DEBUG ("%s: Sending %s: %s"), which would include the PIN.
 _ARM_KEYS: set[int] = set()
 _REDACTED = "**REDACTED**"
+_FORCED_AT: HassKey[dict[tuple[str, str], float]] = HassKey(f"{DOMAIN}_forced_at")
 
 
 class _RedactPinFilter(logging.Filter):
@@ -145,12 +149,16 @@ def is_available(hass: HomeAssistant, source: str) -> bool:
 def can_route(hass: HomeAssistant, scanner: BaseHaScanner) -> bool:
     """Return whether a heater link could go through this scanner now.
 
+    A passive scanner can receive advertisements and still expose a connector.
+    It cannot open a link.
+
     Matches ``HeaterLink.route``: the proxy's API is connected, it has the
     responder, and its scanner can open connections.
     """
     source = scanner.source
     return (
-        scanner.connector is not None
+        scanner.connectable
+        and scanner.connector is not None
         and has_responder(hass, source)
         and is_available(hass, source)
     )
@@ -200,22 +208,30 @@ async def async_clear(hass: HomeAssistant, source: str, address: str) -> None:
 
 async def async_force_disconnect(
     hass: HomeAssistant, source: str, address: str
-) -> None:
-    """Drop any link the proxy holds to ``address``, tracked by ESPHome or not.
+) -> bool:
+    """Submit best-effort cleanup at most once per poll interval per route.
 
-    A connect cancelled mid-setup can leave the proxy's controller holding a
-    link ESPHome no longer tracks. Bonded, it is re-encrypted and never ends,
-    and the heater, which advertises again only after a disconnect, stays
-    silent until the proxy reboots (bench 2026-12-03). A proxy without the
-    action (an older package) or out of reach is skipped: this only logs.
+    The action has no link-down acknowledgement. True means only that the
+    proxy API accepted the request; it may not have had a link to release.
     """
     runtime = _proxy(hass, source)
     action = _action(runtime, FORCE_DISCONNECT_ACTION)
     if runtime is None or action is None:
         _LOGGER.debug("FORCE_DISCONNECT %s via %s unsupported", address, source)
-        return
+        return False
+    if not runtime.available:
+        return False
+    attempts = hass.data.setdefault(_FORCED_AT, {})
+    route = (source, address)
+    now = time.monotonic()
+    previous = attempts.get(route)
+    if previous is not None and now - previous < UPDATE_INTERVAL.total_seconds():
+        return False
+    attempts[route] = now
     _LOGGER.debug("FORCE_DISCONNECT %s via %s", address, source)
     try:
         await runtime.client.execute_service(action, {"address": address})
     except APIConnectionError as err:
         _LOGGER.debug("FORCE_DISCONNECT %s via %s failed: %s", address, source, err)
+        return False
+    return True

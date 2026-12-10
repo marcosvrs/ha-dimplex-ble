@@ -379,6 +379,12 @@
     "cannot_connect": {
       "message": "Couldn't reach the heater. Check that its Bluetooth proxy is online and in range."
     },
+    "proxy_unavailable": {
+      "message": "The pinned Bluetooth proxy is offline or cannot open connections."
+    },
+    "heater_not_seen": {
+      "message": "The pinned Bluetooth proxy does not see the heater. Check the heater's power and the proxy's range."
+    },
     "characteristic_unavailable": {
       "message": "The heater doesn't support this operation."
     },
@@ -470,11 +476,11 @@
   "issues": {
     "heater_stalled": {
       "title": "{name} stopped responding",
-      "description": "{name} has not answered Home Assistant for 5 minutes, and no other proxy it could move to hears it, while its proxy {proxy} is online. Possible causes: {proxy} still holds an old Bluetooth link to the heater (the heater accepts only one link at a time, and the most common cause on tested heaters), the heater is switched off or out of range, or its Bluetooth stopped.\n\n1. Check that the heater is switched on and close any phone app connected to it.\n2. Restart {proxy}: unplug it, wait 5 seconds, and plug it in again.\n3. If the heater still does not answer after 5 minutes, power-cycle it. With a mains isolator switch: switch it off, wait at least 5 seconds, then switch it on. Without one: switch off the circuit breaker or remove the fuse supplying the unit, wait at least 5 seconds, then switch it on.\n\nThis repair disappears as soon as the heater answers again."
+      "description": "{name} has not answered Home Assistant for 5 minutes while its proxy {proxy} is online. This can happen when the heater is off, the Bluetooth route is unreliable, or an old connection is still open.\n\n1. Check that the heater is switched on and close any phone app connected to it.\n2. Check {proxy}'s connection and distance from the heater. If an old Bluetooth link may still be open, restart the proxy.\n\nThis repair disappears when the heater answers again."
     },
     "heater_out_of_reach": {
-      "title": "{name} is out of reach of its proxy",
-      "description": "{name} has not answered Home Assistant for 5 minutes. Other Bluetooth proxies still hear it, but its proxy {proxy} cannot reach it.\n\nOpen the heater's entry in **Settings** > **Devices & services** > **Dimplex BLE** and select **Reconfigure** to move it to a proxy that hears it well, or move {proxy} nearer the heater. This repair disappears as soon as the heater answers again."
+      "title": "{name} is not responding via its pinned proxy",
+      "description": "{name} has not answered Home Assistant for 5 minutes. Another connectable proxy reported the heater recently, but its pinned proxy {proxy} did not.\n\nOpen the heater's entry in **Settings** > **Devices & services** > **Dimplex BLE** and select **Reconfigure** to choose a proxy that hears it well, or move {proxy} nearer the heater. This repair disappears when the heater answers again."
     },
     "schedule_pending": {
       "title": "{name}: schedule change waiting",

@@ -1,10 +1,8 @@
 """Raise a repair when a heater has not answered a poll for several minutes.
 
-Bench 2026-12-03 (heater-firmware-ble-analysis.md): the stalls seen in
-production were links the proxy leaked. The heater stays connected to the
-proxy, so it stops advertising and refuses every other connection until the
-proxy restarts; a power cycle of the heater ends it too. So the repair asks
-for a proxy restart first and a power cycle only if that does not help.
+A leaked link can keep a heater from advertising, but silence does not tell
+us whether that happened. Repair advice depends on the proxy and its current
+sightings, not a presumed heater or bond failure.
 
 The repair appears only after ``STALL_AFTER`` of failed polls in a row and
 disappears with the next successful poll. One missed poll keeps the last
@@ -18,6 +16,7 @@ builds a new coordinator.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta
 
 from homeassistant.components import bluetooth
@@ -27,7 +26,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
 from . import responder
-from .const import DOMAIN
+from .const import DOMAIN, UPDATE_INTERVAL
 
 # Five missed polls at the 60 second update interval.
 STALL_AFTER = timedelta(minutes=5)
@@ -54,19 +53,17 @@ def async_poll_failed(
 ) -> None:
     """Count a failed poll; raise the repair once the failures last long enough.
 
-    While the pinned proxy's API is down, Home Assistant already shows the
-    proxy as unavailable: that is a proxy problem, so the repair goes and the
-    time starts again once the proxy is back. A heater another scanner still hears is
-    advertising, so no proxy holds a link to it: the pinned proxy cannot reach
-    it, and the repair says to move the heater instead, if Reconfigure could
-    offer one of those proxies (Codex review).
+    An unavailable pinned proxy is already reported by Home Assistant. Only
+    suggest a different proxy when it recently heard the heater and the
+    pinned proxy did not.
     """
     since = _failing_since(hass)
-    if not (
-        responder.is_available(hass, source)
-        and responder.has_responder(hass, source)
-        and (scanner := bluetooth.async_scanner_by_source(hass, source)) is not None
-        and scanner.connector is not None
+    if (
+        not responder.is_available(hass, source)
+        or (scanner := bluetooth.async_scanner_by_source(hass, source)) is None
+        or not scanner.connectable
+        or scanner.connector is None
+        or not responder.has_responder(hass, source)
     ):
         # A proxy problem, not the heater: proxy unavailable, the responder
         # missing (reported on the heater), or no scanner that can connect
@@ -76,15 +73,23 @@ def async_poll_failed(
     now = dt_util.utcnow()
     if now - since.setdefault(entry_id, now) < STALL_AFTER:
         return
-    # Only a proxy Reconfigure offers counts: connectable, with the responder,
-    # API connected, a connector. habluetooth drops connectable sightings
-    # after ~195 s.
-    heard_elsewhere = any(
-        seen.scanner.source != source and responder.can_route(hass, seen.scanner)
-        for seen in bluetooth.async_scanner_devices_by_address(
-            hass, address, connectable=True
-        )
-    )
+    cutoff = time.monotonic() - UPDATE_INTERVAL.total_seconds()
+    heard_elsewhere = False
+    for seen in bluetooth.async_scanner_devices_by_address(
+        hass, address, connectable=True
+    ):
+        scanner_seen = seen.scanner
+        if not responder.can_route(hass, scanner_seen):
+            continue
+        last_seen = scanner_seen.discovered_device_timestamps.get(address)
+        if last_seen is None or last_seen < cutoff:
+            continue
+        if scanner_seen is scanner:
+            # A recent pinned sighting plus repeated failures indicates
+            # something other than a simple lack of range.
+            heard_elsewhere = False
+            break
+        heard_elsewhere = True
     key = "heater_out_of_reach" if heard_elsewhere else "heater_stalled"
     issue_id = stall_issue_id(entry_id)
     issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
@@ -94,6 +99,7 @@ def async_poll_failed(
         hass,
         DOMAIN,
         issue_id,
+        config_entry_id=entry_id,
         is_fixable=False,
         severity=ir.IssueSeverity.WARNING,
         translation_key=key,
@@ -106,9 +112,9 @@ def async_poll_failed(
         "%s has not answered for %d minutes; %s",
         name,
         STALL_AFTER.total_seconds() // 60,
-        f"other proxies hear it, move it from {source}"
+        f"another proxy saw it recently; check the pinned route {source}"
         if heard_elsewhere
-        else f"restart proxy {source}",
+        else f"check proxy {source} and the heater",
     )
 
 

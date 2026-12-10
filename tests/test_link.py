@@ -27,7 +27,9 @@ from custom_components.dimplex_ble.errors import (
     CREDENTIAL_REJECTED_CODES,
     CharacteristicError,
     HeaterAuthError,
+    HeaterNotSeenError,
     HeaterUnavailableError,
+    ProxyUnavailableError,
     ResponderMissingError,
     pair_error_code,
     to_homeassistant_error,
@@ -127,6 +129,22 @@ async def test_proxy_api_reconnect_invalidates_the_cached_client(hass, fake_bt) 
     assert kinds(proxy.events).count("pair_start") == 2
 
 
+async def test_proxy_is_resolved_after_waiting_for_the_pairing_lock(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    old_scanner = proxy.scanner
+    lock = link_module._security_lock(hass, PROXY)
+    async with lock:
+        poll = hass.async_create_task(make_link(hass).async_snapshot())
+        await asyncio.sleep(0)
+        proxy.reconnect_api()
+        old_scanner.connector.client = lambda *a, **kw: pytest.fail(
+            "connection went to the replaced proxy"
+        )
+    assert (await poll)[0].model == "QRAD100E"
+
+
 async def test_no_advertisement_on_the_pinned_proxy_means_no_connect(
     hass, fake_bt
 ) -> None:
@@ -143,7 +161,7 @@ async def test_no_advertisement_on_the_pinned_proxy_means_no_connect(
 
 
 async def test_missing_scanner_means_no_connect(hass, fake_bt) -> None:
-    with pytest.raises(HeaterUnavailableError):
+    with pytest.raises(ProxyUnavailableError):
         await make_link(hass).async_snapshot()
 
 
@@ -210,7 +228,9 @@ async def test_gatt_errors_after_pairing_are_transient(hass, fake_bt, att) -> No
 async def test_responder_missing_blocks_pairing(hass, fake_bt) -> None:
     proxy = fake_bt.add(FakeProxy(responder=False))
 
-    with pytest.raises(ResponderMissingError):
+    with pytest.raises(
+        ResponderMissingError, match=exact("The pinned proxy has no PIN responder")
+    ):
         await make_link(hass).async_snapshot()
 
     # Arming precedes connect, so a proxy without the responder is never
@@ -797,7 +817,8 @@ def test_a_new_link_does_not_sync_the_clock_by_default(hass) -> None:
 async def test_errors_name_the_reason(hass, fake_bt) -> None:
     link = make_link(hass)
     with pytest.raises(
-        HeaterUnavailableError, match=exact("The pinned proxy does not see the heater")
+        ProxyUnavailableError,
+        match=exact("The pinned proxy cannot open Bluetooth connections"),
     ):
         await link.async_snapshot()
     with pytest.raises(
@@ -948,21 +969,47 @@ async def test_a_failed_connect_force_disconnects_the_heater_on_the_proxy(
     assert proxy.events.index(force) > proxy.events.index(first_connect(proxy))
 
 
-async def test_an_unseen_heater_force_disconnects_while_the_scanner_exists(
+async def test_a_missing_advertisement_does_not_force_disconnect(
     hass, fake_bt
 ) -> None:
-    """The leaked link keeps the heater from advertising: drop it."""
     proxy = fake_bt.add(FakeProxy(force_disconnect=True))
     proxy.sees_heater = False
+
+    with pytest.raises(HeaterNotSeenError):
+        await make_link(hass).async_snapshot()
+
+    assert proxy.events == []
+
+
+@pytest.mark.parametrize(
+    "failure", ["native_rejection", "slots_full", "api_replaced", "tracked", "no_slots"]
+)
+async def test_a_failed_open_without_leak_evidence_never_force_disconnects(
+    hass, fake_bt, failure
+) -> None:
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
     link = make_link(hass)
+    if failure == "native_rejection":
+        proxy.connect_error = BleakError("Error 133 while connecting")
+    else:
+        proxy.connect_error = TimeoutError()
+        if failure == "slots_full":
+            proxy.scanner.free = 0
+        elif failure == "tracked":
+            proxy.scanner.take_slot(ADDRESS.lower())
+        elif failure == "no_slots":
+            proxy.scanner.free = None
+        else:
+            proxy.connect_gate = hass.loop.create_future()
 
-    with pytest.raises(HeaterUnavailableError):
-        await link.async_snapshot()
-
-    assert force_disconnects(proxy) == [
-        ("dimplex_force_disconnect", {"address": link.address})
-    ]
-    assert "connect" not in kinds(proxy.events)
+    poll = hass.async_create_task(link.async_snapshot())
+    if proxy.connect_gate is not None:
+        await proxy.connect_held.wait()
+        proxy.reconnect_api()
+        proxy.connect_gate.set_result(None)
+    with pytest.raises(HeaterUnavailableError, match=exact("Connect failed")):
+        await poll
+    assert force_disconnects(proxy) == []
 
 
 async def test_a_missing_scanner_does_not_force_disconnect(
@@ -1003,18 +1050,9 @@ async def test_a_failed_connect_on_an_older_package_is_still_unavailable(
 
 
 async def test_a_cancelled_connect_that_then_fails_still_force_disconnects(
-    hass, fake_bt, monkeypatch
+    hass, fake_bt
 ) -> None:
     """The caller's cancellation must not skip dropping the leaked link."""
-    names = []
-    create = hass.async_create_background_task
-    monkeypatch.setattr(
-        hass,
-        "async_create_background_task",
-        lambda target, name, *a, **kw: (
-            names.append(name) or create(target, name, *a, **kw)
-        ),
-    )
     proxy = fake_bt.add(FakeProxy(force_disconnect=True))
     proxy.connect_gate = hass.loop.create_future()
     proxy.connect_error = TimeoutError()
@@ -1033,7 +1071,6 @@ async def test_a_cancelled_connect_that_then_fails_still_force_disconnects(
     assert force_disconnects(proxy) == [
         ("dimplex_force_disconnect", {"address": link.address})
     ]
-    assert names == [f"dimplex_ble force disconnect {link.address}"]
 
 
 async def test_a_cancelled_connect_that_then_succeeds_is_released_not_forced(
@@ -1055,26 +1092,19 @@ async def test_a_cancelled_connect_that_then_succeeds_is_released_not_forced(
     assert "disconnect" in proxy.events
 
 
-async def test_an_unseen_heater_force_disconnect_waits_for_the_security_lock(
-    hass, fake_bt
+@pytest.mark.parametrize("issue", ["offline", "passive", "no_connector"])
+async def test_unusable_pinned_proxy_is_reported_without_connecting(
+    hass, fake_bt, issue
 ) -> None:
-    """A pairing on the proxy must not have its link cut."""
     proxy = fake_bt.add(FakeProxy(force_disconnect=True))
-    proxy.sees_heater = False
+    if issue == "offline":
+        proxy.runtime.available = False
+    elif issue == "passive":
+        proxy.connectable = False
+    else:
+        proxy.scanner.connector = None
     link = make_link(hass)
-    lock = link_module._security_lock(hass, PROXY)
-    await lock.acquire()
-    task = hass.async_create_task(link.async_snapshot())
-    for _ in range(5):
-        await asyncio.sleep(0)
-
-    assert force_disconnects(proxy) == []
-    assert not task.done()
-
-    lock.release()
-    with pytest.raises(HeaterUnavailableError):
-        await task
-
-    assert force_disconnects(proxy) == [
-        ("dimplex_force_disconnect", {"address": link.address})
-    ]
+    assert link.route() is None
+    with pytest.raises(ProxyUnavailableError):
+        await link.async_snapshot()
+    assert proxy.events == []

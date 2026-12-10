@@ -5,7 +5,8 @@ Usage (reads the HA log on stdin):
 
 Counts per heater: polls ok/failed, connects, re-encryptions (pair ok) and their
 median time, pairing failures by code, GATT failures, abnormal link losses
-(bleak-esphome ``error=8``), ``ROUTE_NOT_SEEN`` polls, settle waits, stall repairs.
+(bleak-esphome ``error=8``), unavailable proxies, unseen heaters, settle waits,
+and stall repairs.
 Needs ``custom_components.dimplex_ble`` and ``bleak_esphome`` at DEBUG.
 """
 
@@ -33,6 +34,7 @@ PATTERNS = {
     "link_lost": re.compile(
         rf"{MAC}: Connection state changed to connected=False mtu=0 error=8"
     ),
+    "proxy_unavailable": re.compile(rf"PROXY_UNAVAILABLE {MAC}"),
     "route_not_seen": re.compile(rf"ROUTE_NOT_SEEN {MAC}"),
     "settle": re.compile(rf"SETTLE {MAC} waiting"),
     "stall_repair": re.compile(rf"{MAC}.*stopped responding", re.IGNORECASE),

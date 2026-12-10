@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -268,6 +269,8 @@ class FakeScanner:
     """
 
     def __init__(self, proxy: FakeProxy, *, slots: int = 3) -> None:
+        self._proxy = proxy
+        self.sighting_time: float | None = None
         self.source = proxy.source
         self.name = f"proxy {proxy.source}"
         self.slots = slots
@@ -276,6 +279,15 @@ class FakeScanner:
         self.connector = SimpleNamespace(
             client=lambda device, **kwargs: FakeClient(proxy, device, **kwargs)
         )
+
+    @property
+    def connectable(self) -> bool:
+        return self._proxy.connectable
+
+    @property
+    def discovered_device_timestamps(self) -> dict[str, float]:
+        seen = time.monotonic() if self.sighting_time is None else self.sighting_time
+        return dict.fromkeys(self._proxy.heaters or (ADDRESS,), seen)
 
     def get_allocations(self):
         if self.free is None:
@@ -753,19 +765,28 @@ class FakeBluetooth:
                 self.hass.loop.call_soon(self.advertise, proxy.source, address)
         return lambda: self.callbacks.remove(registration)
 
-    def advertise(self, source: str, address: str = ADDRESS) -> None:
+    def advertise(
+        self, source: str, address: str = ADDRESS, *, observed_at: float | None = None
+    ) -> None:
         """One advertisement heard by ``source``, identical data included.
 
         Like habluetooth, the scanner records the sighting first (what
         async_scanner_devices_by_address reads), then the manager runs the
         per-advertisement callbacks before updating its own history.
         """
-        for proxy in self.proxies:
-            if proxy.source == source:
-                proxy.sees_heater = True
+        proxy = next((p for p in self.proxies if p.source == source), None)
+        if proxy is not None:
+            proxy.sees_heater = True
         for callback, registered in list(self.callbacks):
             if registered == address:
-                callback(SimpleNamespace(source=source, address=address))
+                callback(
+                    SimpleNamespace(
+                        source=source,
+                        address=address,
+                        connectable=proxy is not None and proxy.connectable,
+                        time=time.monotonic() if observed_at is None else observed_at,
+                    )
+                )
 
     def device_id(self, proxy: FakeProxy) -> str:
         """The device ESPHome registers for the proxy's config entry."""

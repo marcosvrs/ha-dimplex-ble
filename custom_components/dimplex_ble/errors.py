@@ -33,6 +33,18 @@ class HeaterUnavailableError(DimplexError):
     """The heater or its proxy route is temporarily unavailable."""
 
 
+class ProxyUnavailableError(HeaterUnavailableError):
+    """The pinned proxy cannot open Bluetooth connections."""
+
+    translation_key = "proxy_unavailable"
+
+
+class HeaterNotSeenError(HeaterUnavailableError):
+    """The pinned proxy has no route to this heater."""
+
+    translation_key = "heater_not_seen"
+
+
 class ResponderMissingError(HeaterUnavailableError):
     """The pinned proxy does not expose the Dimplex PIN responder actions."""
 

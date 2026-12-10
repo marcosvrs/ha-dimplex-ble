@@ -112,14 +112,14 @@ The identity fields (model, product code, firmware versions) are still read on e
 
 The heater needs 10 seconds of quiet after a link ends before it accepts a new one (`HEATER_SETTLE_S`). A shared registry keeps each heater's last link-down time, so a command right after a poll waits up to 10 seconds. The basis is two hardware reconnects within 23 ms that failed, plus Dimplex's own guidance ([findings](research/esphome-ble-findings.md#heater-settle-time)).
 
-After a [force-disconnect](#force-disconnect-after-a-leaked-link) the link also records a link-down, because the action may have ended a leaked link. The next connect to that heater then waits out the settle time too.
+After it submits a [force-disconnect request](#force-disconnect-after-a-leaked-link), the link conservatively starts the settle timer. The proxy does not confirm that an untracked link actually ended.
 
 ### Link lease per proxy
 
 A proxy holds at most 2 links at once (`PROXY_LINKS`). An ESP32-S3 controller refuses a third link that has no GATT cache. That happened after Home Assistant restarts, when every heater connected at once (RC-4, [benchmark](research/proxy-capacity-benchmark.md) section 3). Heater counts measured with the lease are in benchmark section 6. `_ProxyLinks` in [`link.py`](../../custom_components/dimplex_ble/link.py) leases the links:
 
-- A heater takes a lease after the settle wait, before the route check and the security lock. The route is looked up after any wait in line, so a proxy API that reconnected meanwhile is used through its new scanner. It returns the lease once its link is down, or at once when no link came up. The disconnect runs to its end, so a cancellation never returns the lease of a link that is still up. A failed disconnect still returns it: a lost lease would block the proxy, while one link too many costs at most one refused connect.
-- A connect given up midway may leave a leaked link that no slot allocation shows. The lease then goes to the background force-disconnect, which returns it once the proxy dropped the link.
+- A heater takes a lease after the settle wait. It resolves the route under the security lock, so a proxy API that reconnected during either wait is used through its new scanner. The disconnect runs to its native end before the lease is handed on. On a failed disconnect, return the lease anyway so the proxy's queue does not stop.
+- A timed-out connect may leave an untracked link. Cleanup finishes while the attempt still owns the lease and security lock, even if the caller cancelled.
 - Waiters get a lease in arrival order. A cancelled waiter leaves the line.
 - The proxy's reported slots cap the limit, and connections of other BLE devices lower it: the lease counts the slot allocations that no lease holds. The limit never goes below 1 link, so a device that keeps its connections cannot lock every heater out.
 - A wait longer than 1 second writes a `PROXY_LINK_WAIT` debug line.
@@ -132,12 +132,9 @@ The lease lives in `hass.data`, so the config flow's links count too. A link the
 
 ### Force-disconnect after a leaked link
 
-A connect given up mid-setup can leave the proxy's controller holding a link that ESPHome no longer tracks. If the heater is bonded, the proxy re-encrypts that link and it never ends. The heater advertises again only after a disconnect, so it stays silent until the proxy reboots. `responder.async_force_disconnect` calls the proxy action `dimplex_force_disconnect(address)`, which runs `esp_ble_gap_disconnect` for the heater. The link calls it in two places:
+A connect given up mid-setup can leave the proxy's controller holding an untracked link. The integration can submit `dimplex_force_disconnect(address)` on the same proxy after a connection timeout, but only when the proxy reports a free slot and does not report a tracked connection to the heater. It does not submit disconnects for missing advertisements, completed connection errors, or a replaced proxy session.
 
-- after a failed connect, before it raises `HeaterUnavailableError("Connect failed")`
-- on `ROUTE_NOT_SEEN`, when the pinned proxy's scanner exists (not when the scanner is gone)
-
-On the bench (2026-12-03) the action cleared 4 of 4 leaked links in 0.3 to 0.5 seconds. A proxy that lacks the action (an older package) or is out of reach is skipped: the call only writes a `FORCE_DISCONNECT` debug line and never raises.
+The integration attempts at most one cleanup per heater and route per 60 seconds. On the bench (2026-12-03) the action cleared 4 of 4 leaked links in 0.3 to 0.5 seconds, but the action has no confirmation channel. Proxies without the action cannot run this cleanup.
 
 ### Link reuse
 
@@ -226,7 +223,7 @@ Two proxy settings stay at their defaults on purpose:
 - **`CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL`** stays on (ESP-IDF's default). A failed encryption then deletes the proxy's bond ([benchmark](research/proxy-capacity-benchmark.md), section 4), and the next connect pairs again. That needs no user action when the config entry stores the PIN; an entry set up while the proxy already held the bond has none, and Home Assistant then asks for reauthentication. Turned off, a proxy would keep a key the heater no longer has, for example after the heater evicted the bond when its bond table was full (its limit is unknown), and every later encryption would fail with no way back to a fresh pairing. The two causes of failed encryption the integration controls are gone: the security lock keeps encryptions from overlapping, and connect and pair always run to their end.
 - **The log level** stays at the stock `DEBUG`. The proxy logs carry no passkey at that level (checked in the captures from 2026-12-04 and 2026-12-05), and they are what diagnoses a silent heater.
 
-`dimplex_force_disconnect` calls `esp_ble_gap_disconnect`, which also ends a link ESPHome tracks. The integration calls it only for a heater it holds no link to: after a failed connect and on `ROUTE_NOT_SEEN`.
+The disconnect action can end both tracked and untracked links. Home Assistant only asks for it after a timed-out open on the same proxy session; it does not try to disconnect a heater based on radio silence alone.
 
 ### How Home Assistant arms the PIN
 
@@ -319,13 +316,13 @@ A flow the user closes never cancels a running `pair()`. `async_remove` hands th
 
 [`stall.py`](../../custom_components/dimplex_ble/stall.py) raises the warning issue `heater_stalled_<entry_id>` when a heater's polls have failed for 5 minutes (`STALL_AFTER`, five polls) while its pinned proxy's API is connected. The next successful poll deletes it. The issue is not fixable from Home Assistant.
 
-On the bench, the stalls seen in production were links the proxy leaked: the heater stays connected to the proxy, stops advertising and refuses other connections until the proxy restarts ([analysis](research/heater-firmware-ble-analysis.md)). The repair cannot tell a leaked link from a heater that is switched off or out of every proxy's range, so its text lists those causes, then asks for a proxy restart and a power cycle of the heater only if that does not help. A failed connect or a `ROUTE_NOT_SEEN` already asks the proxy to [drop its link](#force-disconnect-after-a-leaked-link) to the heater, so the repair appears only when that did not work.
+The repair cannot distinguish an old open link from power, radio, or connection problems. It asks the user to check the proxy and heater rather than diagnosing a leak from silence.
 
-- **Not flapping**: only polls count, a failed one keeps the start and a successful one clears it. One missed poll keeps the last state, so a single timeout never raises the repair.
-- **Heard by another proxy**: a heater another selectable proxy (`responder.can_route`) still hears is advertising, so no proxy holds a link to it. The issue then uses the `heater_out_of_reach` text instead, which says to move the heater with **Reconfigure** or move its proxy nearer.
+- **A fresh advertisement after a miss**: a loaded heater can request an early refresh when its pinned proxy reports a new connectable advertisement. Bursts can start at most one extra refresh per poll interval. Normal polling, the settle delay, and PIN rejection handling stay in effect.
+- **Heard by another proxy**: only a recent advertisement (within one poll interval) from a selectable proxy, with no recent pinned sighting, triggers the Reconfigure advice. Cached sightings don't prove the heater is in range now.
 - **Polling stops**: unloading the entry (disabled, reloaded, removed) forgets the start, and a poll that ends with the heater asking for a PIN counts as an answer, so time without polls never counts as failing.
 - **Proxy offline**: a failed poll while the proxy's API is down forgets the start and deletes a shown repair, whose advice would point at a proxy Home Assistant already shows as unavailable. Home Assistant already shows the proxy as unavailable, and the 5 minutes start again once it is back.
-- **Setup retries**: a heater that fails its first poll after a restart leaves its entry retrying setup, and each retry builds a new coordinator. The start of the failures therefore lives in `hass.data`.
+- **Setup retries**: if a heater fails its first poll, HA retries setup on its normal backoff. A fresh connectable advertisement from the pinned proxy can wake that retry early, at most once per minute. Leaving the retry state removes the temporary listener. The start of the failures lives in `hass.data`, so it survives replacing the coordinator.
 - **After a restart**: the issue is not persistent, so the registry keeps only an inactive record. A heater still failing gets the repair again.
 
 ## Timer programmes and the schedule keeper

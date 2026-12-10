@@ -1775,6 +1775,7 @@ async def test_a_scanner_that_cannot_connect_is_never_offered(hass, fake_bt) -> 
     result = await proxy_form(hass)
 
     assert [label for _, label in offered(result)] == ["Bedroom · Recommended"]
+    assert result["description_placeholders"]["proxy_notes"] == ""
     hass.config_entries.flow.async_abort(result["flow_id"])
 
 

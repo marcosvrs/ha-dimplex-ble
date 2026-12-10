@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import time
 
 import pytest
 from fakes.heater import ADDRESS, FakeHeater
@@ -45,7 +46,7 @@ async def given_a_leaked_link(hass, fake_bt):
     return proxy, heater
 
 
-async def test_given_a_leaked_link_when_polls_fail_for_5_minutes_then_the_repair_asks_for_a_proxy_restart(
+async def test_a_stalled_heater_raises_a_repair_without_assuming_the_cause(
     hass, fake_bt, freezer, caplog
 ) -> None:
     caplog.set_level(logging.WARNING, "custom_components.dimplex_ble")
@@ -70,7 +71,7 @@ async def test_given_a_leaked_link_when_polls_fail_for_5_minutes_then_the_repair
         if r.levelno == logging.WARNING and r.name.startswith("custom_components")
     ]
     assert len(warnings) == 1
-    assert "restart proxy" in warnings[0].getMessage()
+    assert "check proxy" in warnings[0].getMessage()
 
 
 async def test_given_the_repair_when_the_proxy_restarts_then_the_next_poll_removes_it(
@@ -193,6 +194,30 @@ async def test_given_a_heater_other_proxies_hear_when_its_proxy_fails_for_5_minu
     assert stall_repair(hass).translation_key == "heater_stalled"
 
 
+@pytest.mark.parametrize("pinned_seen", [True, False])
+async def test_a_stale_alternative_or_a_fresh_pinned_sighting_does_not_blame_range(
+    hass, fake_bt, freezer, pinned_seen
+) -> None:
+    proxy = given_proxy(fake_bt)
+    other = given_proxy(fake_bt, "14:C1:9F:22:4C:DA")
+    heater = FakeHeater(ADDRESS)
+    await given_paired_heater(hass, fake_bt, proxy, heater)
+    other.add_heater(heater)
+    if pinned_seen:
+        proxy.connect_error = TimeoutError()
+    else:
+        proxy.sees_heater = False
+        other.scanner.sighting_time = time.monotonic() - 120
+
+    await when_polls_pass(hass, freezer, 7)
+    assert stall_repair(hass).translation_key == "heater_stalled"
+
+    proxy.sees_heater = False
+    other.scanner.sighting_time = None
+    await when_polls_pass(hass, freezer, 1)
+    assert stall_repair(hass).translation_key == "heater_out_of_reach"
+
+
 async def test_given_failed_polls_when_the_entry_is_disabled_for_a_while_then_that_time_does_not_count(
     hass, fake_bt, freezer
 ) -> None:
@@ -296,7 +321,7 @@ async def test_given_a_proxy_without_the_responder_when_polls_fail_then_no_repai
     assert stall_repair(hass) is None
 
 
-@pytest.mark.parametrize("missing", ["scanner", "connector"])
+@pytest.mark.parametrize("missing", ["scanner", "connector", "connectability"])
 async def test_given_a_proxy_whose_scanner_cannot_connect_when_polls_fail_then_no_repair(
     hass, fake_bt, freezer, missing
 ) -> None:
@@ -304,8 +329,10 @@ async def test_given_a_proxy_whose_scanner_cannot_connect_when_polls_fail_then_n
     proxy, _ = await given_a_leaked_link(hass, fake_bt)
     if missing == "scanner":
         proxy.scanner = None
-    else:
+    elif missing == "connector":
         proxy.scanner.connector = None
+    else:
+        proxy.connectable = False
 
     await when_polls_pass(hass, freezer, 10)
 

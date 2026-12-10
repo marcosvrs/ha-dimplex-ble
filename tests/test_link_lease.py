@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fakes.heater import PIN, FakeHeater
-from fakes.proxy import FakeProxy, connect_failure
+from fakes.proxy import FakeProxy
 
 from custom_components.dimplex_ble import link as link_module
 from custom_components.dimplex_ble.link import HeaterLink, _proxy_links
@@ -166,7 +166,7 @@ async def test_a_proxy_reporting_one_slot_gets_one_link_at_a_time(
     assert opened == 1
 
 
-async def test_a_connect_given_up_midway_holds_its_link_until_the_proxy_dropped_it(
+async def test_a_timed_out_connect_keeps_its_lease_until_cleanup_is_submitted(
     hass, fake_bt
 ) -> None:
     """The leaked link is in no slot allocation: the lease stands for it."""
@@ -176,17 +176,19 @@ async def test_a_connect_given_up_midway_holds_its_link_until_the_proxy_dropped_
     given_up = poll(hass, proxy, ADDRESSES[0])
     await spin()
     given_up.cancel()
-    proxy.connect_error = connect_failure("timeout")
+    proxy.connect_error = TimeoutError()
     proxy.connect_gate.set_result(None)
     await spin()
     proxy.connect_error = proxy.connect_gate = None
     waiting = poll(hass, proxy, ADDRESSES[1])
     await spin()
+    cleanup_still_pending = not given_up.done()
 
     opened_while_dropping = len(proxy.clients)
     proxy.force_disconnect_gate.set_result(None)
     await waiting
 
+    assert cleanup_still_pending
     assert opened_while_dropping == 1  # only the given-up connect
     assert connected_order(proxy) == ADDRESSES[:2]
     with pytest.raises(asyncio.CancelledError):
