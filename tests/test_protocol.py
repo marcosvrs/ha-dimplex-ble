@@ -246,8 +246,8 @@ def test_parse_snapshot_decodes_all_available_fields() -> None:
             (3, 0x200A): b"EP4213\x00",
             (3, 0x2009): b"\x05",
             (3, 0x000A): bytes.fromhex("f401980800000000"),
-            (0, 0x1023): b"\x15\x00",
-            (0, 0x1006): bytes((5, 0, 30, 0)),
+            (0, 0x1023): b"\x15\x05",
+            (0, 0x1006): bytes((5, 2, 30, 7)),
             (1, 0x0008): bytes((1, 21, 7)),
             (0, 0x1011): b"\x34\x12",
             (0, 0x1001): b"\x02\x03",
@@ -259,9 +259,9 @@ def test_parse_snapshot_decodes_all_available_fields() -> None:
     )
     assert snapshot == HeaterSnapshot(
         "QRAD100E",
-        21,
-        5,
-        30,
+        21.5,
+        5.2,
+        30.7,
         21.7,
         0x1234,
         "3412",
@@ -275,7 +275,7 @@ def test_parse_snapshot_decodes_all_available_fields() -> None:
         trac_output_power_percent=100,
         product_code="EP4213",
         ui_version="1.7",
-        rf_firmware_revision=5,
+        master_ems=5,
     )
 
 
@@ -311,6 +311,10 @@ def test_parse_snapshot_decodes_idle_trac_and_rejects_untrusted_values() -> None
         ),
         (
             {(0, 0x1023): b"\x14"},
+            HeaterSnapshot(None, None, None, None, None, None, None, None, None),
+        ),
+        (
+            {(0, 0x1023): b"\x15\x0a"},
             HeaterSnapshot(None, None, None, None, None, None, None, None, None),
         ),
         (

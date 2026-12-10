@@ -6,7 +6,7 @@ import asyncio
 import dataclasses
 import logging
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 from math import isfinite
 from typing import Any, Final
@@ -98,7 +98,7 @@ SLOW_SETTINGS: dict[GattAddress, Callable[[bytes | None], object | None]] = {
 }
 
 
-def whole_degrees(value: object, low: int, high: int) -> int:
+def whole_degrees(value: object, low: float, high: float) -> int:
     """Return ``value`` as whole degrees within ``low``..``high``, or refuse it."""
     if (
         isinstance(value, bool)
@@ -152,7 +152,7 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         # The setpoint each mode last reported: Manual and Eco keep their own
         # (the heater switches between them), so a mode change shows its target
         # before the heater confirms it.
-        self._mode_targets: dict[str, int] = {}
+        self._mode_targets: dict[str, float] = {}
         # Moves on before and after every setpoint write: a poll that started
         # before it ends may report the old target, so it teaches nothing.
         self._mode_targets_epoch = 0
@@ -402,17 +402,30 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="boost_not_in_away"
                 )
-            # Shown before the lock is released, so an Away write right after
-            # sees the running Boost and ends it first.
-            with self.async_show(
-                {"boost_minutes_left": minutes, "setpoint_c": temperature_c}
-            ):
-                await self._async_write_values(
-                    (
-                        (BOOST_REMAINING, encode_boost_minutes(minutes)),
-                        (SETPOINT, encode_setpoint(temperature_c)),
+            with ExitStack() as shown:
+
+                def show_boost() -> None:
+                    # The link has confirmed that Boost is running.
+                    shown.enter_context(
+                        self.async_show(
+                            {"boost_minutes_left": minutes, "setpoint_c": temperature_c}
+                        )
                     )
-                )
+
+                try:
+                    limit = await self.async_command(
+                        self.link.async_start_boost(minutes, temperature_c, show_boost)
+                    )
+                except HomeAssistantError:
+                    # The countdown may have landed before the target failed.
+                    await self.async_refresh()
+                    raise
+                if limit is not None:
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN,
+                        translation_key="boost_exceeds_heater_limit",
+                        translation_placeholders={"minutes": str(limit)},
+                    )
         await self.async_refresh()
 
     async def _async_end_boost(self) -> None:
@@ -454,7 +467,7 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         del now
         self._settings_due = True
 
-    def target_temperature_c(self, now: datetime | None = None) -> int | None:
+    def target_temperature_c(self, now: datetime | None = None) -> float | None:
         """Return the temperature the heater heats towards now (not in Boost or
         Away, which the climate entity shows from their own records), or None.
 

@@ -421,6 +421,15 @@
     "boost_not_in_away": {
       "message": "Boost isn't available during Away."
     },
+    "boost_exceeds_heater_limit": {
+      "message": "This heater allows Boost for at most {minutes} minutes."
+    },
+    "boost_not_started": {
+      "message": "The heater didn’t confirm that Boost started. Home Assistant did not send the Boost temperature."
+    },
+    "fractional_schedule_restore": {
+      "message": "The backup or the last schedule read from the heater contains temperatures with decimal places. Home Assistant can restore only whole-degree schedules."
+    },
     "no_schedule_backup": {
       "message": "There is no complete backup of this programme yet."
     },

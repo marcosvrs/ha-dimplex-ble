@@ -37,11 +37,14 @@ from custom_components.dimplex_ble.protocol import (
     ROOM_TEMPERATURE_OFFSET,
     SCHEDULE_PROGRAMMES,
     SETBACK,
+    SETPOINT,
     SOUND,
     DimplexProtocolError,
     SchedulePeriod,
     encode_away_mode,
+    encode_boost_minutes,
     encode_schedule_day,
+    encode_setpoint,
 )
 
 ADDRESS = "AA:BB:CC:DD:EE:20"
@@ -88,6 +91,15 @@ class FakeLink:
 
     async def async_write_many(self, writes):
         self.writes.append(tuple(writes))
+
+    async def async_start_boost(self, minutes, temperature_c, on_accepted):
+        on_accepted()
+        await self.async_write_many(
+            (
+                (BOOST_REMAINING, encode_boost_minutes(minutes)),
+                (SETPOINT, encode_setpoint(temperature_c)),
+            )
+        )
 
     async def async_read_then_write(self, address, build, *, read_back=False):
         payload = build(self.read_value)

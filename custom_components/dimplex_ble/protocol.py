@@ -12,7 +12,7 @@ HEATING_MODE: Final[GattAddress] = (0, 0x1001)
 SETPOINT: Final[GattAddress] = (0, 0x1023)
 HEATER_TYPE: Final[GattAddress] = (3, 0x2005)
 PRODUCT_CODE: Final[GattAddress] = (3, 0x200A)
-RF_VERSION: Final[GattAddress] = (3, 0x2009)
+MASTER_EMS: Final[GattAddress] = (3, 0x2009)
 POWER_LOADING: Final[GattAddress] = (3, 0x000A)
 ERROR_STATUS: Final[GattAddress] = (0, 0x1011)
 DISPLAY_UNIT: Final[GattAddress] = (0, 0x1005)
@@ -20,11 +20,9 @@ DISPLAY_UNIT: Final[GattAddress] = (0, 0x1005)
 ROOM_TEMPERATURE: Final[GattAddress] = (1, 0x0008)
 TRAC: Final[GattAddress] = (1, 0x0002)
 UI_VERSION: Final[GattAddress] = (3, 0x2001)
-# Dimplex appliance id (ConfigR "Gdid"), stored byte-reversed: AM2086 reads
-# 3a00c0230401 for the label's 010423C0003A (2026-11-25).
+# Appliance ID (ConfigR Gdid) is stored byte-reversed.
 GDID: Final[GattAddress] = (3, 0x2002)
-# Firmware update: 1 = update mode (display image), 0 = normal (ConfigR
-# Esp32OtaEnableParameter); the update frames go to OTA_COMMAND.
+# Firmware update request: 1 enters OTA; 5.0 does not act on the cleanup 0.
 OTA_ENABLE: Final[GattAddress] = (1, 0x300E)
 OTA_COMMAND_UUID: Final = "00060001-f8ce-11e4-abf4-0002a5d5c51d"
 AWAY_MODE: Final[GattAddress] = (0, 0x102A)
@@ -48,6 +46,8 @@ SCHEDULE_FILLER_C: Final = 21
 # RunbackTime and then the setpoint starts it; writing 0 minutes ends it and the
 # heater returns to its previous mode by itself. 1-240 min are accepted, longer
 # values are ignored (hardware 2026-11-25, docs/technical/research/configr-clock-schedule-boost.md).
+MAX_BOOST_DURATION: Final[GattAddress] = (0, 0x1017)
+_BOOST_DURATION_MINUTES: Final = {0x67: 30, 0x6A: 60, 0x70: 120, 0x76: 180, 0x7C: 240}
 BOOST_REMAINING: Final[GattAddress] = (0, 0x1027)
 BOOST_TEMPERATURE: Final[GattAddress] = (0, 0x1028)
 BOOST_MAX_MINUTES: Final = 240
@@ -112,9 +112,9 @@ class HeaterSnapshot:
     """Decoded values from one read-only panel-heater poll."""
 
     model: str | None
-    setpoint_c: int | None
-    minimum_temperature_c: int | None
-    maximum_temperature_c: int | None
+    setpoint_c: float | None
+    minimum_temperature_c: float | None
+    maximum_temperature_c: float | None
     current_temperature_c: float | None
     error_code: int | None
     error_status_hex: str | None
@@ -128,7 +128,7 @@ class HeaterSnapshot:
     trac_output_power_percent: int | None = None
     product_code: str | None = None
     ui_version: str | None = None
-    rf_firmware_revision: int | None = None
+    master_ems: int | None = None
     open_window_detection: bool | None = None
     preemptive_heating: bool | None = None
     away_active: bool | None = None
@@ -433,7 +433,7 @@ def _parse_selected_version(value: bytes | None, selector: int) -> str | None:
 SNAPSHOT_FIELDS: Final[tuple[GattAddress, ...]] = (
     HEATER_TYPE,
     PRODUCT_CODE,
-    RF_VERSION,
+    MASTER_EMS,
     POWER_LOADING,
     SETPOINT,
     SETPOINT_RANGE,
@@ -471,29 +471,19 @@ def parse_snapshot(
         if product is not None
         else None
     )
-    rf_version = values.get(RF_VERSION)
-    rf_firmware_revision = (
-        rf_version[0] if rf_version is not None and len(rf_version) >= 1 else None
-    )
+    ems = values.get(MASTER_EMS)
+    master_ems = ems[0] if ems else None
 
     setpoint = values.get(SETPOINT)
-    setpoint_c = (
-        int.from_bytes(setpoint[:2], "little")
-        if setpoint and len(setpoint) >= 2
-        else None
-    )
-    if setpoint_c == 0:
-        setpoint_c = None
+    setpoint_c = _decode_temperature(setpoint, 0) if setpoint else None
 
     limits = values.get(SETPOINT_RANGE)
-    minimum_temperature_c: int | None = None
-    maximum_temperature_c: int | None = None
+    minimum_temperature_c = maximum_temperature_c = None
     if limits is not None and len(limits) >= 4:
-        minimum_temperature_c = limits[0]
-        maximum_temperature_c = limits[2]
-        if minimum_temperature_c > maximum_temperature_c:
-            minimum_temperature_c = None
-            maximum_temperature_c = None
+        low = _decode_temperature(limits, 0)
+        high = _decode_temperature(limits, 2)
+        if low is not None and high is not None and low <= high:
+            minimum_temperature_c, maximum_temperature_c = low, high
 
     room = values.get(ROOM_TEMPERATURE)
     current_temperature_c = _parse_selected_temperature(room, 1)
@@ -555,19 +545,27 @@ def parse_snapshot(
         heating_active=heating_active,
         trac_output_power_percent=trac_output_power_percent,
         ui_version=_parse_selected_version(ui_version, 1),
-        rf_firmware_revision=rf_firmware_revision,
+        master_ems=master_ems,
         open_window_detection=open_window_detection,
         preemptive_heating=preemptive_heating,
         away_active=away_active,
         away_until=away_until,
         away_target_temperature_c=away_target_temperature_c,
         advance_active=advance_active,
-        boost_minutes_left=_parse_le16(values.get(BOOST_REMAINING)),
+        boost_minutes_left=parse_boost_minutes(values.get(BOOST_REMAINING)),
         boost_temperature_c=_parse_whole_degrees(values.get(BOOST_TEMPERATURE)),
     )
 
 
-def _parse_le16(value: bytes | None) -> int | None:
+def _decode_temperature(value: bytes, offset: int) -> float | None:
+    """Decode the EP4213 whole-degree byte and separate decimal digit."""
+    if len(value) < offset + 2 or value[offset + 1] > 9:
+        return None
+    whole, tenths = value[offset], value[offset + 1]
+    return whole + tenths / 10 or None
+
+
+def parse_boost_minutes(value: bytes | None) -> int | None:
     """Decode a little-endian 16-bit count, or ``None`` when absent."""
     if value is None or len(value) != 2:
         return None
@@ -590,6 +588,13 @@ def encode_boost_temperature(temperature_c: int) -> bytes:
     return bytes((temperature_c, 0))
 
 
+def parse_max_boost_minutes(value: bytes | None) -> int | None:
+    """Decode the EP4213 ceiling, or leave unrecognized formats unknown."""
+    if value is None or len(value) != 2 or value[0] != 1:
+        return None
+    return _BOOST_DURATION_MINUTES.get(value[1])
+
+
 def encode_boost_minutes(minutes: int) -> bytes:
     """Encode a Boost length (0 ends Boost); the heater ignores more than 240."""
     if isinstance(minutes, bool) or not 0 <= minutes <= BOOST_MAX_MINUTES:
@@ -603,7 +608,7 @@ class SchedulePeriod:
 
     start: time
     end: time
-    temperature_c: int
+    temperature_c: float
 
 
 def encode_clock(now: datetime) -> bytes:
@@ -675,7 +680,8 @@ def encode_schedule_day(
             raise DimplexProtocolError("Periods use whole minutes")
         if index and period.start < ordered[index - 1].end:
             raise DimplexProtocolError("Periods must not overlap")
-        if not 0 < period.temperature_c <= 0xFF:
+        temperature = period.temperature_c
+        if not 0 < temperature <= 255 or not float(temperature).is_integer():
             raise DimplexProtocolError("Invalid period temperature")
     filler = ordered[-1].end if ordered else time(0)
     body = b"".join(
@@ -685,7 +691,7 @@ def encode_schedule_day(
                 period.start.minute,
                 period.end.hour,
                 period.end.minute,
-                period.temperature_c,
+                int(period.temperature_c),
                 0,
             )
         )
@@ -702,7 +708,7 @@ def parse_schedule_day(
     """Decode one day record, or ``None`` when it is not the requested one.
 
     Layout (ConfigR DayData): [flag, programme, day] then four 6-byte periods
-    [start h, start min, end h, end min, temperature degC, 0] and 4 pad bytes.
+    [start h, start min, end h, end min, whole degC, tenths] and 4 pad bytes.
     ConfigR drops a slot whose start equals its end (its unused-slot filler).
     """
     if (
@@ -714,7 +720,8 @@ def parse_schedule_day(
         return None
     periods: list[SchedulePeriod] = []
     for slot in range(SCHEDULE_PERIODS):
-        start_h, start_m, end_h, end_m, temperature = value[3 + 6 * slot : 8 + 6 * slot]
+        offset = 3 + 6 * slot
+        start_h, start_m, end_h, end_m = value[offset : offset + 4]
         if (start_h, start_m) == (end_h, end_m):
             continue
         try:
@@ -722,7 +729,8 @@ def parse_schedule_day(
             end = time(end_h, end_m)
         except ValueError:
             return None
-        if end < start:
+        temperature = _decode_temperature(value, offset + 4)
+        if end < start or temperature is None:
             return None
         periods.append(SchedulePeriod(start, end, temperature))
     return tuple(sorted(periods, key=lambda period: period.start))

@@ -12,6 +12,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant, callback
@@ -184,8 +185,23 @@ class TimerProgrammes:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="no_schedule_backup"
             )
-        for name in presets:
-            days = {d: p for d, p in enumerate(backup[name]) if p is not None}
+        restores = {
+            name: {d: p for d, p in enumerate(backup[name]) if p is not None}
+            for name in presets
+        }
+        # A legacy backup may have discarded tenths. Do not overwrite any
+        # fractional values we can still see on the heater with that backup.
+        if any(
+            not float(period.temperature_c).is_integer()
+            for name, days in restores.items()
+            for periods in chain(days.values(), self.weeks.get(name, ()))
+            if periods is not None
+            for period in periods
+        ):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="fractional_schedule_restore"
+            )
+        for name, days in restores.items():
             await self.async_save(name, days)
 
     def _store_days(
