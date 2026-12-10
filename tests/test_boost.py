@@ -13,7 +13,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from conftest import FakeProxy, add_settings
+from conftest import FakeProxy, add_settings, gatt_failure
 from homeassistant.components.climate import ClimateEntityFeature, HVACMode
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
@@ -33,6 +33,7 @@ from custom_components.dimplex_ble.const import (
     CONF_PROXY_SOURCE,
     DOMAIN,
 )
+from custom_components.dimplex_ble.errors import HeaterUnavailableError
 from custom_components.dimplex_ble.protocol import (
     AWAY_MODE,
     BOOST_REMAINING,
@@ -148,9 +149,10 @@ async def test_start_writes_minutes_then_the_setpoint_in_one_link(
         if e[0] in ("read", "write") and e[1][4:8] in ("1017", "1027", "1023")
     ]
     if ceiling is not None:
-        assert transaction[:3] == [
+        assert transaction[:4] == [
             ("read", "1017"),
             ("write", "1027"),
+            ("read", "1027"),
             ("write", "1023"),
         ]
 
@@ -182,9 +184,39 @@ async def test_start_above_the_heater_limit_never_writes(hass, fake_bt) -> None:
         remove_listener()
 
     assert err.value.translation_key == "boost_exceeds_heater_limit"
+    assert err.value.translation_domain == DOMAIN
     assert err.value.translation_placeholders == {"minutes": "30"}
     assert writes(proxy) == []
     assert 60 not in reported
+
+
+async def test_acknowledged_but_ignored_countdown_never_writes_target(hass, fake_bt):
+    proxy = heater(fake_bt.add(), FROST)
+    proxy.on_write = lambda *_: None  # ATT acceptance without applying Boost.
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.events.clear()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.async_start_boost(30, 22)
+
+    assert err.value.translation_key == "boost_not_started"
+    assert err.value.translation_domain == DOMAIN
+    assert writes(proxy) == [("1027", b"\x1e\x00")]
+    assert coordinator.data.boost_minutes_left == 0
+
+
+async def test_unreadable_live_ceiling_reports_the_boost_operation(hass, fake_bt):
+    proxy = heater(fake_bt.add(), FROST)
+    proxy.services.add((0, 0x1017))
+    proxy.values[(0, 0x1017)] = b"\x01\x7c"
+    proxy.fail_read((0, 0x1017), gatt_failure(5))
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.events.clear()
+
+    with pytest.raises(HeaterUnavailableError, match="^GATT start boost failed$"):
+        await coordinator.link.async_start_boost(30, 22, lambda: None)
+
+    assert writes(proxy) == []
 
 
 async def test_a_mode_write_ends_boost_first_and_reads_the_result(

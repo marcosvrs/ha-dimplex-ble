@@ -405,7 +405,7 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             with ExitStack() as shown:
 
                 def show_boost() -> None:
-                    # The link calls this only after checking the live ceiling.
+                    # The link has confirmed that Boost is running.
                     shown.enter_context(
                         self.async_show(
                             {"boost_minutes_left": minutes, "setpoint_c": temperature_c}

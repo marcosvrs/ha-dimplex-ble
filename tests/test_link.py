@@ -40,6 +40,7 @@ from custom_components.dimplex_ble.link import (
     HeaterLink,
 )
 from custom_components.dimplex_ble.protocol import (
+    CLOCK,
     OTA_COMMAND_UUID,
     ROOM_TEMPERATURE,
     TRAC,
@@ -854,6 +855,8 @@ async def test_a_failed_services_listing_names_itself(hass, fake_bt) -> None:
 
 async def test_gatt_services_list_each_characteristic_uuid(hass, fake_bt) -> None:
     proxy = fake_bt.add()
+    proxy.services.add(CLOCK)
+    proxy.values[CLOCK] = bytes.fromhex("14 1a 0b 19 01 0e 00")
     ota = FakeService("00060000-f8ce-11e4-abf4-0002a5d5c51d")
     command = FakeChar(OTA_COMMAND_UUID, ["write", "notify"])
     command.descriptors.append(

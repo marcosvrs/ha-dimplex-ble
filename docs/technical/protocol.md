@@ -170,14 +170,14 @@ The climate entity maps the modes as follows:
 
 Boost uses `0/0x1027` for the minutes left and `0/0x1028` for the temperature. Boost heats to a set temperature for a set time, then the heater returns to its previous mode by itself. ConfigR calls it Boost and its code calls it Runback.
 
-- **Start**: write `0/0x1027` = minutes as little-endian 16-bit, then `0/0x1023` = the Boost temperature as `[°C, 0]`. Both writes run in one link operation. The length comes from the **Boost length** option, 60 minutes by default.
+- **Start**: read the heater's Max Boost Duration (`0/0x1017`), then write `0/0x1027` = minutes as little-endian 16-bit. Write the target (`0/0x1023` = `[°C, 0]`) only if the countdown reads back as active. These steps run on one connection. The requested duration comes from the **Boost length** option, 60 minutes by default.
 - **Accepted lengths**: 1 to 240 minutes. The heater ignores 241, 255 and 300 and does not start Boost.
 - **Running**: `0/0x1027` counts down once a minute. The climate shows the `boost` preset while it is above 0.
 - **Mode byte during Boost**: from a continuous mode, `0/0x1001` reads `02 00 00 0n`. From a programme, it keeps `01 0p 00 0n`. Byte 3 is a band: `1` up to 30 minutes, `2` up to 60, `3` up to 120, `4` up to 180, `5` up to 240.
 - **End**: write `0/0x1027` = `00 00`. The previous mode and setpoint return within 1.5 seconds; the integration waits 1.5 seconds before it continues.
 - **Boost temperature**: `0/0x1028` = `[°C, 0]`. The number entity writes it within the heater's setpoint range. A running Boost keeps its target; the next Boost uses the new value. On AM2086 the display showed 21 °C for `15 00`, and a written `17 00` showed 23 °C (2026-11-25).
 - **Away**: the integration refuses to start Boost during Away and ends Boost before it starts Away. Boost during Away was never tested.
-- **Not used**: `0/0x1017` Runback and mode `05`. ConfigR does not write them to start Boost either.
+- **Not written to start Boost**: `0/0x1017` and mode `05`. ConfigR does not write them to start Boost either.
 
 ConfigR writes only the low byte of `0/0x1027` followed by `00`. For 1 to 240 minutes this is the same payload as the integration's little-endian 16-bit value. Evidence: [clock, schedule and Boost research](research/configr-clock-schedule-boost.md) and the [ledger](research/investigation-2026-11-24/ledger.md).
 
@@ -235,6 +235,7 @@ The minute comes before the hour. AM6532 read `00 1a 0b 11 30 06 07` on 2026-11-
 - **Save**: write the day record with byte 0 `01`, then select and read the same day back. The heater accepts one day per write and leaves the other days and the mode unchanged.
 - **Save layout**: periods sorted by start, whole minutes, start before end, no overlap, at most 4. Unused slots repeat the last end time as start and end with 21 °C. An empty day uses `00 00 00 00 15 00` four times.
 - **Temperature**: whole degrees within the heater's setpoint range (`0/0x1006`).
+- **Older backups**: builds predating fractional decoding discarded tenths. Restore refuses if the backup or the latest schedule read contains tenths, so it cannot overwrite known fractional periods with a legacy backup. It cannot recover digits that were never recorded if the heater no longer has them.
 - **Failure**: a day that reads back different fails the action. When the heater is unreachable, the days not yet saved wait on disk and are written after the next successful poll.
 - **Evidence**: factory defaults on all four heaters decode as ConfigR's tables (2026-11-24). Single-day save and restore read back byte for byte on AM2086 (2026-11-25). Layout and history: [schedule format](research/schedule-format.md).
 

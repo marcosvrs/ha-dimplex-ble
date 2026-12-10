@@ -154,6 +154,22 @@ async def test_a_lost_link_during_the_update_is_an_update_error(hass, fake_bt) -
     assert proxy.events[-1] == "disconnect"
 
 
+async def test_verify_reply_survives_immediate_reboot(hass, fake_bt) -> None:
+    proxy = ota_heater(fake_bt.add())
+    coordinator = await setup(hass)
+    original = proxy.on_write
+
+    def on_write(address, data):
+        original(address, data)
+        if address is None and data[1:2] == bytes((ota.VERIFY,)):
+            proxy.clients[-1].is_connected = False
+
+    proxy.on_write = on_write
+    await coordinator.link.async_flash(IMAGE)
+
+    assert proxy.frames[:5] == [ota.ENTER, ota.ROW, ota.ROW, ota.ROW, ota.VERIFY]
+
+
 async def test_a_dropped_link_is_noticed_within_a_second(
     hass, fake_bt, monkeypatch
 ) -> None:

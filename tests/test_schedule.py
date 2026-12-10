@@ -77,12 +77,13 @@ def test_parse_decodes_the_configr_defaults() -> None:
     ]
 
 
-def test_fractional_timer_setpoint_survives_save_round_trip() -> None:
-    raw = record(3, 0, "061e091e1505" + USER[12:])
+def test_fractional_timer_setpoint_is_read_but_not_encoded_for_save() -> None:
+    raw = record(3, 0, "061e091e1509" + USER[12:])
     periods = parse_schedule_day(raw, 3, 0)
     assert periods is not None
-    assert periods[0].temperature_c == 21.5
-    assert encode_schedule_day(3, 0, periods) == b"\x01" + raw[1:]
+    assert periods[0].temperature_c == 21.9
+    with pytest.raises(DimplexProtocolError, match="Invalid period temperature"):
+        encode_schedule_day(3, 0, periods)
 
 
 def test_parse_sorts_periods_and_keeps_an_empty_day() -> None:
@@ -830,7 +831,40 @@ async def test_restore_all_refuses_fractional_backup_before_writing(
         await coordinator.timers.async_restore()
 
     assert err.value.translation_key == "fractional_schedule_restore"
+    assert err.value.translation_domain == DOMAIN
     assert schedule_writes(proxy) == []
+
+
+@pytest.mark.parametrize("fractional", [True, False])
+async def test_restore_with_legacy_backup_and_optional_live_schedule(
+    hass, fake_bt, hass_storage, fractional
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    if fractional:
+        proxy.schedule[2, 0] = record(2, 0, "080015001505" + HOME[12:])
+    else:
+        proxy.schedule[2, 0] = record(2, 0, "080015001600" + HOME[12:])
+        proxy.fail_read((0, 0x1002), BleakError("schedule not read yet"))
+    entry = make_entry(hass)
+    key = f"{DOMAIN}.{entry.entry_id}.schedules"
+    hass_storage[key] = {
+        "version": 1,
+        "key": key,
+        "data": {"backup": {"home_all_day": [[["08:00", "21:00", 21]]] * 7}},
+    }
+    coordinator = await setup(hass, entry)
+    proxy.events.clear()
+
+    if fractional:
+        with pytest.raises(ServiceValidationError) as err:
+            await coordinator.timers.async_restore("home_all_day")
+        assert err.value.translation_key == "fractional_schedule_restore"
+        assert schedule_writes(proxy) == []
+        assert proxy.schedule[2, 0][7:9] == b"\x15\x05"
+    else:
+        proxy.heal_read((0, 0x1002))
+        await coordinator.timers.async_restore("home_all_day")
+        assert proxy.schedule[2, 0][7:9] == b"\x15\x00"
 
 
 async def test_a_newer_save_wins_over_an_older_waiting_change(hass, fake_bt) -> None:

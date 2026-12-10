@@ -27,6 +27,7 @@ from homeassistant.util.hass_dict import HassKey
 from . import ep4213, ota, responder
 from .const import DOMAIN, PROXY_LINKS
 from .errors import (
+    BoostNotStartedError,
     CharacteristicError,
     HeaterUnavailableError,
     att_error_code,
@@ -54,6 +55,7 @@ from .protocol import (
     encode_schedule_request,
     encode_setpoint,
     gatt_uuid_candidates,
+    parse_boost_minutes,
     parse_clock,
     parse_max_boost_minutes,
     parse_schedule_day,
@@ -537,8 +539,13 @@ class HeaterLink:
             )
             if limit is not None and minutes > limit:
                 return limit
-            on_accepted()
             await _write(client, BOOST_REMAINING, duration)
+            remaining = parse_boost_minutes(
+                await _read_optional(client, BOOST_REMAINING)
+            )
+            if not remaining:
+                raise BoostNotStartedError
+            on_accepted()
             await _write(client, SETPOINT, target)
         return None
 
@@ -560,7 +567,7 @@ class HeaterLink:
 
     async def async_gatt_services(self) -> list[GattServiceInfo]:
         """Return service metadata without reading characteristic values."""
-        async with self._operation("services") as client:
+        async with self._operation("services", check_clock=False) as client:
             return [
                 {
                     "uuid": service.uuid,
@@ -615,6 +622,8 @@ class HeaterLink:
                     deadline = asyncio.get_running_loop().time() + wait_s
                     while True:
                         if not client.is_connected:
+                            if not replies.empty():
+                                return replies.get_nowait()
                             raise ota.UpdateError("The heater dropped the link")
                         left = deadline - asyncio.get_running_loop().time()
                         if left <= 0:
@@ -662,7 +671,9 @@ class HeaterLink:
             await self._disconnect("close")
 
     @asynccontextmanager
-    async def _operation(self, op: str) -> AsyncIterator[BaseBleakClient]:
+    async def _operation(
+        self, op: str, *, check_clock: bool = True
+    ) -> AsyncIterator[BaseBleakClient]:
         """Run one GATT sequence on the link; drop the link on any failure."""
         async with self._lock:
             client = await self._ensure_link(self._passkey, fresh=False)
@@ -670,7 +681,7 @@ class HeaterLink:
                 if self._params_due:
                     self._params_due = False
                     await self._set_connection_params(client)
-                if self._clock_due:
+                if check_clock and self._clock_due:
                     self._clock_due = False
                     await self._check_clock(client)
                 yield client

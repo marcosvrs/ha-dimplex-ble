@@ -12,6 +12,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant, callback
@@ -188,12 +189,13 @@ class TimerProgrammes:
             name: {d: p for d, p in enumerate(backup[name]) if p is not None}
             for name in presets
         }
-        # Preserve fractional values in backups, but never round them or write
-        # an unverified payload. Check all programmes before the first write.
+        # A legacy backup may have discarded tenths. Do not overwrite any
+        # fractional values we can still see on the heater with that backup.
         if any(
             not float(period.temperature_c).is_integer()
-            for days in restores.values()
-            for periods in days.values()
+            for name, days in restores.items()
+            for periods in chain(days.values(), self.weeks.get(name, ()))
+            if periods is not None
             for period in periods
         ):
             raise ServiceValidationError(

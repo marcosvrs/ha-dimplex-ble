@@ -51,6 +51,12 @@ class CharacteristicError(DimplexError):
     translation_key = "characteristic_unavailable"
 
 
+class BoostNotStartedError(DimplexError):
+    """The countdown did not confirm that the heater started Boost."""
+
+    translation_key = "boost_not_started"
+
+
 def pair_error_code(err: BaseException) -> int | None:
     """Return the native SMP failure reason of a failed ``pair()``."""
     if not isinstance(err, BleakError):
@@ -82,7 +88,9 @@ def to_homeassistant_error(
         key = err.translation_key
     error_type = (
         ServiceValidationError
-        if isinstance(err, (DimplexProtocolError, CharacteristicError))
+        if isinstance(
+            err, (DimplexProtocolError, CharacteristicError, BoostNotStartedError)
+        )
         else HomeAssistantError
     )
     return error_type(translation_domain=DOMAIN, translation_key=key)

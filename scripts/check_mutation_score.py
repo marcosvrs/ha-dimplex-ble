@@ -104,7 +104,9 @@ EQUIVALENT_MUTANTS = frozenset(
         # A base64 SHA-256 digest never ends in X, so stripping "XX=XX" strips "=".
         "custom_components.dimplex_ble.cloud.x__pkce__mutmut_9",
         # end == start is the empty-slot filler, skipped before this check.
-        "custom_components.dimplex_ble.protocol.x_parse_schedule_day__mutmut_33",
+        "custom_components.dimplex_ble.protocol.x_parse_schedule_day__mutmut_40",
+        # None and False both skip the clock check during GATT discovery.
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_gatt_services__mutmut_2",
         # Popping a day only after removing it, and a private hass.data key every
         # read and write share.
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁdrop__mutmut_13",

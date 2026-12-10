@@ -552,7 +552,7 @@ def parse_snapshot(
         away_until=away_until,
         away_target_temperature_c=away_target_temperature_c,
         advance_active=advance_active,
-        boost_minutes_left=_parse_le16(values.get(BOOST_REMAINING)),
+        boost_minutes_left=parse_boost_minutes(values.get(BOOST_REMAINING)),
         boost_temperature_c=_parse_whole_degrees(values.get(BOOST_TEMPERATURE)),
     )
 
@@ -565,7 +565,7 @@ def _decode_temperature(value: bytes, offset: int) -> float | None:
     return whole + tenths / 10 or None
 
 
-def _parse_le16(value: bytes | None) -> int | None:
+def parse_boost_minutes(value: bytes | None) -> int | None:
     """Decode a little-endian 16-bit count, or ``None`` when absent."""
     if value is None or len(value) != 2:
         return None
@@ -680,8 +680,8 @@ def encode_schedule_day(
             raise DimplexProtocolError("Periods use whole minutes")
         if index and period.start < ordered[index - 1].end:
             raise DimplexProtocolError("Periods must not overlap")
-        tenths = period.temperature_c * 10
-        if not 0 < tenths <= 2559 or abs(tenths - round(tenths)) > 1e-6:
+        temperature = period.temperature_c
+        if not 0 < temperature <= 255 or not float(temperature).is_integer():
             raise DimplexProtocolError("Invalid period temperature")
     filler = ordered[-1].end if ordered else time(0)
     body = b"".join(
@@ -691,7 +691,8 @@ def encode_schedule_day(
                 period.start.minute,
                 period.end.hour,
                 period.end.minute,
-                *divmod(round(period.temperature_c * 10), 10),
+                int(period.temperature_c),
+                0,
             )
         )
         for period in ordered
