@@ -618,12 +618,13 @@ class HeaterLink:
                     await client.write_gatt_char(target, data, response=True)
 
                 async def reply(wait_s: float) -> bytes:
-                    # Notice a dropped link within a second, not after wait_s.
+                    # Check for link loss each second, but allow a notification
+                    # already sent by the heater to arrive after disconnect.
                     deadline = asyncio.get_running_loop().time() + wait_s
                     while True:
                         if not client.is_connected:
-                            if not replies.empty():
-                                return replies.get_nowait()
+                            with suppress(TimeoutError):
+                                return await asyncio.wait_for(replies.get(), 1.0)
                             raise ota.UpdateError("The heater dropped the link")
                         left = deadline - asyncio.get_running_loop().time()
                         if left <= 0:

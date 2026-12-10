@@ -154,15 +154,24 @@ async def test_a_lost_link_during_the_update_is_an_update_error(hass, fake_bt) -
     assert proxy.events[-1] == "disconnect"
 
 
-async def test_verify_reply_survives_immediate_reboot(hass, fake_bt) -> None:
+@pytest.mark.parametrize("reply_first", [True, False])
+async def test_verify_reply_survives_immediate_reboot(
+    hass, fake_bt, reply_first
+) -> None:
     proxy = ota_heater(fake_bt.add())
     coordinator = await setup(hass)
     original = proxy.on_write
 
     def on_write(address, data):
-        original(address, data)
-        if address is None and data[1:2] == bytes((ota.VERIFY,)):
+        if address is not None or data[1:2] != bytes((ota.VERIFY,)):
+            original(address, data)
+            return
+        if reply_first:
+            original(address, data)
             proxy.clients[-1].is_connected = False
+        else:
+            proxy.clients[-1].is_connected = False
+            asyncio.get_running_loop().call_soon(original, address, data)
 
     proxy.on_write = on_write
     await coordinator.link.async_flash(IMAGE)
@@ -189,12 +198,15 @@ async def test_a_dropped_link_is_noticed_within_a_second(
 
     proxy.on_write = on_write
     coordinator = await setup(hass)
+    recorder = LinkAsyncio()
+    monkeypatch.setattr(link_module, "asyncio", recorder)
     started = time.monotonic()
 
     with pytest.raises(ota.UpdateError, match="^The heater dropped the link$"):
         await coordinator.link.async_flash(IMAGE)
 
     assert time.monotonic() - started < 5
+    assert recorder.timeouts[-1] == 1.0
 
 
 class LinkAsyncio:
