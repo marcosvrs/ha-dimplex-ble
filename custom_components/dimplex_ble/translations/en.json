@@ -233,6 +233,9 @@
       }
     },
     "sensor": {
+      "boost_time_remaining": {
+        "name": "Boost time remaining"
+      },
       "error_code": {
         "name": "Error",
         "state": {

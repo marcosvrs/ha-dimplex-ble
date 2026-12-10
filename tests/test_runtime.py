@@ -42,7 +42,12 @@ from custom_components.dimplex_ble.errors import (
     HeaterAuthError,
     HeaterUnavailableError,
 )
-from custom_components.dimplex_ble.protocol import CLOCK, SCHEDULE, SOUND
+from custom_components.dimplex_ble.protocol import (
+    BOOST_REMAINING,
+    CLOCK,
+    SCHEDULE,
+    SOUND,
+)
 from custom_components.dimplex_ble.schedule_keeper import pending_issue_id
 from custom_components.dimplex_ble.stall import FAILING_SINCE, stall_issue_id
 
@@ -182,6 +187,45 @@ async def test_runtime_rejection_starts_reauth_and_stops_polling(hass, fake_bt) 
     fake_bt.advertise(PROXY)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert proxy.events.count("pair_start") == pairings
+
+
+async def test_boost_time_remaining_follows_the_heater_poll(hass, fake_bt) -> None:
+    proxy = fake_bt.add()
+    proxy.services.add(BOOST_REMAINING)
+    proxy.values[BOOST_REMAINING] = b"\x07\x00"
+    entry = make_entry(hass)
+    await setup(hass, entry)
+    coordinator: DimplexCoordinator = entry.runtime_data
+    entity_id = "sensor.dimplex_panel_heater_am6532_boost_time_remaining"
+    state = hass.states.get(entity_id)
+    assert state.state == "7"
+    assert state.attributes["unit_of_measurement"] == "min"
+
+    # An optimistic cancel must not tell automations the heater has stopped.
+    with coordinator.async_show({"boost_minutes_left": 0}):
+        assert hass.states.get(entity_id).state == "7"
+
+    # A missed poll intentionally preserves the thermostat's last state,
+    # but does not publish an old countdown as if it were current.
+    proxy.sees_heater = False
+    await coordinator.async_refresh()
+    assert hass.states.get(entity_id).state == "unknown"
+    proxy.sees_heater = True
+
+    for payload, expected in (
+        (b"\x03\x00", "3"),
+        (b"\x00\x00", "0"),
+        (b"\x00", "unknown"),
+    ):
+        proxy.values[BOOST_REMAINING] = payload
+        proxy.events.clear()
+        await coordinator.async_refresh()
+        assert hass.states.get(entity_id).state == expected
+        assert [
+            event[0]
+            for event in proxy.events
+            if event[0] in ("read", "write") and event[1][4:8] == "1027"
+        ] == ["read"]
 
 
 async def test_transient_failure_recovers_on_the_next_poll(hass, fake_bt) -> None:

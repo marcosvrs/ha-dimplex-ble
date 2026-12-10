@@ -31,6 +31,7 @@ from custom_components.dimplex_ble.protocol import (
 )
 from custom_components.dimplex_ble.select import DimplexDisplayUnitSelect
 from custom_components.dimplex_ble.sensor import (
+    DimplexBoostTimeRemainingSensor,
     DimplexCalculatedPowerSensor,
     DimplexErrorCodeSensor,
     DimplexLcdTemperatureSensor,
@@ -1033,6 +1034,7 @@ def test_rule_operating_mode_sensor_is_a_translated_enum(
 
 def test_rule_diagnostic_sensors_are_empty_before_first_snapshot(hass):
     _, coordinator = make_coordinator(hass)
+    assert DimplexBoostTimeRemainingSensor(coordinator).native_value is None
     assert DimplexErrorCodeSensor(coordinator).native_value is None
     assert DimplexErrorCodeSensor(coordinator).extra_state_attributes is None
     assert DimplexOperatingModeSensor(coordinator).native_value is None

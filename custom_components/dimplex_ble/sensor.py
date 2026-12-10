@@ -16,6 +16,7 @@ from homeassistant.const import (
     UnitOfEnergy,
     UnitOfPower,
     UnitOfTemperature,
+    UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -45,6 +46,7 @@ async def async_setup_entry(
 
     async_add_entities(
         [
+            DimplexBoostTimeRemainingSensor(entry.runtime_data),
             DimplexErrorCodeSensor(entry.runtime_data),
             DimplexOperatingModeSensor(entry.runtime_data),
             DimplexRatedPowerSensor(entry.runtime_data),
@@ -54,6 +56,24 @@ async def async_setup_entry(
             DimplexEstimatedEnergySensor(entry.runtime_data),
         ]
     )
+
+
+class DimplexBoostTimeRemainingSensor(DimplexEntity, SensorEntity):
+    """Expose the countdown already read by the coordinator, in minutes."""
+
+    _attr_translation_key = "boost_time_remaining"
+    _unique_suffix = "boost_time_remaining"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the last successful poll's countdown, not a pending request."""
+        data = self.coordinator.data
+        if data is None or not self.coordinator.fresh:
+            return None
+        return data.reported_boost_minutes_left
 
 
 class DimplexErrorCodeSensor(DimplexEntity, SensorEntity):

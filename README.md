@@ -89,6 +89,8 @@ The thermostat shows the room temperature to 0.1 °C and whether the heater is h
 
 **Boost** heats to the Boost temperature for the Boost length, then returns to the previous mode. **Away** holds the Away temperature until the Away return time, then returns to the previous mode. During Boost, changing the target changes the temperature of the running Boost, in either mode. During Away the target is the Away temperature, changing it changes the Away temperature, and Boost isn't offered. The heaters have no off mode. The lowest setting is **Frost Protect** (7 °C).
 
+The read-only **Boost time remaining** sensor shows the heater’s countdown in minutes from its regular polls. It shows zero after the heater reports that Boost has ended, and `unknown` when the latest poll did not get a countdown.
+
 ### Settings
 
 | Entity | What it does |

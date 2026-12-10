@@ -399,7 +399,7 @@ The entities split into three groups:
 
 - **No category**: climate (named after the heater, Heat and Auto, presets including Boost and Away)
 - **Configuration**: Away return time, Away temperature, Boost temperature, Setback temperature, temperature offset (disabled by default), display unit, Sound, Setback, open window detection, pre-emptive heating, Advance, the three schedule calendars (Home All Day and Out All Day disabled by default), firmware update
-- **Diagnostic**: error code, estimated power, estimated energy, operating mode, rated power, display temperature and output power (the last four disabled by default)
+- **Diagnostic**: Boost time remaining, error code, estimated power, estimated energy, operating mode, rated power, display temperature and output power (the last four disabled by default)
 
 ### Identity
 

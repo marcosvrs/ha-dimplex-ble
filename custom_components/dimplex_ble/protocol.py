@@ -137,6 +137,8 @@ class HeaterSnapshot:
     advance_active: bool | None = None
     boost_minutes_left: int | None = None
     boost_temperature_c: int | None = None
+    # The climate can overlay its requested countdown; telemetry keeps the poll.
+    reported_boost_minutes_left: int | None = None
 
 
 def gatt_uuid_candidates(
@@ -527,6 +529,7 @@ def parse_snapshot(
         if trac[2] <= 100:
             trac_output_power_percent = trac[2]
 
+    boost_minutes_left = parse_boost_minutes(values.get(BOOST_REMAINING))
     return HeaterSnapshot(
         model=model,
         product_code=product_code,
@@ -552,8 +555,9 @@ def parse_snapshot(
         away_until=away_until,
         away_target_temperature_c=away_target_temperature_c,
         advance_active=advance_active,
-        boost_minutes_left=parse_boost_minutes(values.get(BOOST_REMAINING)),
+        boost_minutes_left=boost_minutes_left,
         boost_temperature_c=_parse_whole_degrees(values.get(BOOST_TEMPERATURE)),
+        reported_boost_minutes_left=boost_minutes_left,
     )
 
 
