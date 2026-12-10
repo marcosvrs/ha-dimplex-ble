@@ -325,6 +325,24 @@
         }
       }
     },
+    "capture_protocol": {
+      "name": "Capture heater protocol (developer)",
+      "description": "Admin-only diagnostic. Reads target, bounds, Boost limit, display values, and one selected timer day. The result can reveal household schedule times. It does not change settings.",
+      "fields": {
+        "device_id": {
+          "name": "Heater",
+          "description": "The Dimplex panel heater to inspect."
+        },
+        "programme": {
+          "name": "Programme",
+          "description": "The timer programme to read."
+        },
+        "day": {
+          "name": "Day",
+          "description": "One day of that programme."
+        }
+      }
+    },
     "get_schedule": {
       "name": "Get schedule",
       "description": "Returns each timer programme as the heater held it at the last read (read_at), the changes still waiting for the heater, and Home Assistant's backup copy.",

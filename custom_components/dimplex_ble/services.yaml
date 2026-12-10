@@ -96,3 +96,23 @@ get_gatt_services:
       selector:
         device:
           integration: dimplex_ble
+capture_protocol:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: dimplex_ble
+    programme:
+      required: true
+      default: user_timer
+      selector:
+        select:
+          translation_key: programme
+          options: [user_timer, home_all_day, out_all_day]
+    day:
+      required: true
+      selector:
+        select:
+          translation_key: day
+          options: [mon, tue, wed, thu, fri, sat, sun]
