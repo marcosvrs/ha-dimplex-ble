@@ -284,7 +284,7 @@ async def test_force_disconnect_asks_the_proxy_to_drop_the_heater(
 ) -> None:
     proxy = fake_bt.add(FakeProxy(force_disconnect=True))
 
-    await responder.async_force_disconnect(hass, PROXY, ADDRESS)
+    assert await responder.async_force_disconnect(hass, PROXY, ADDRESS)
 
     assert proxy.actions == [("dimplex_force_disconnect", {"address": ADDRESS})]
     assert responder_log() == [f"FORCE_DISCONNECT {ADDRESS} via {PROXY}"]
@@ -295,7 +295,7 @@ async def test_force_disconnect_skips_a_proxy_without_the_action(
 ) -> None:
     proxy = fake_bt.add()
 
-    await responder.async_force_disconnect(hass, PROXY, ADDRESS)
+    assert not await responder.async_force_disconnect(hass, PROXY, ADDRESS)
 
     assert proxy.actions == []
     assert responder_log() == [f"FORCE_DISCONNECT {ADDRESS} via {PROXY} unsupported"]
@@ -313,9 +313,34 @@ async def test_a_failed_force_disconnect_only_logs(
     proxy = fake_bt.add(FakeProxy(force_disconnect=True))
     proxy.api_connected = False
 
-    await responder.async_force_disconnect(hass, PROXY, ADDRESS)  # no error
+    assert not await responder.async_force_disconnect(hass, PROXY, ADDRESS)
 
     assert responder_log() == [
         f"FORCE_DISCONNECT {ADDRESS} via {PROXY}",
         f"FORCE_DISCONNECT {ADDRESS} via {PROXY} failed: not connected",
     ]
+
+
+async def test_force_disconnect_is_limited_per_heater_and_proxy(
+    hass, fake_bt, monkeypatch
+) -> None:
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    other_proxy = fake_bt.add(FakeProxy(OTHER, force_disconnect=True))
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(responder, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    assert await responder.async_force_disconnect(hass, PROXY, ADDRESS)
+    clock.now += 59
+    assert not await responder.async_force_disconnect(hass, PROXY, ADDRESS)
+    assert await responder.async_force_disconnect(hass, PROXY, OTHER)
+    assert await responder.async_force_disconnect(hass, OTHER, ADDRESS)
+    clock.now += 1
+    assert await responder.async_force_disconnect(hass, PROXY, ADDRESS)
+    assert [args["address"] for _, args in proxy.actions] == [ADDRESS, OTHER, ADDRESS]
+    assert [args["address"] for _, args in other_proxy.actions] == [ADDRESS]
+
+
+async def test_force_disconnect_skips_an_offline_proxy(hass, fake_bt) -> None:
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    proxy.runtime.available = False
+    assert not await responder.async_force_disconnect(hass, PROXY, ADDRESS)
+    assert proxy.actions == []

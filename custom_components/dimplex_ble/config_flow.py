@@ -272,7 +272,11 @@ class DimplexBleConfigFlow(ConfigFlow, domain=DOMAIN):
         """Start setup for a panel heater matched by the manifest."""
         if not is_dimplex_advertisement(discovery_info.name):
             return self.async_abort(reason="not_dimplex")
-        await self.async_set_unique_id(format_mac(discovery_info.address))
+        existing = await self.async_set_unique_id(format_mac(discovery_info.address))
+        if existing is not None and existing.state is ConfigEntryState.SETUP_RETRY:
+            # The setup retry listens for a new advertisement from the pinned
+            # proxy. Generic discovery may come from any proxy.
+            return self.async_abort(reason="already_configured")
         self._abort_if_unique_id_configured()
         self._address = discovery_info.address.upper()
         self._name = advertisement_label(discovery_info.name)

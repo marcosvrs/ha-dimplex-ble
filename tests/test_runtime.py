@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -11,7 +12,12 @@ from unittest.mock import AsyncMock, Mock
 import probatio as vol
 import pytest
 from conftest import ADDRESS, PIN, PROXY, FakeProxy, add_settings, pair_failure
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
+from homeassistant.config_entries import (
+    SOURCE_BLUETOOTH,
+    SOURCE_REAUTH,
+    ConfigEntryDisabler,
+    ConfigEntryState,
+)
 from homeassistant.const import EVENT_CALL_SERVICE, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
@@ -25,6 +31,7 @@ from pytest_homeassistant.common import (
 )
 
 from custom_components.dimplex_ble import (
+    _SETUP_RETRY_AFTER,
     async_remove_config_entry_device,
     async_remove_entry,
 )
@@ -138,6 +145,87 @@ async def test_unavailable_heater_retries_setup_without_connecting(
     assert device.name == entry.title
 
 
+async def test_a_startup_miss_recovers_only_on_a_fresh_pinned_advertisement(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    other = fake_bt.add(FakeProxy("14:C1:9F:22:4C:DA"))
+    proxy.sees_heater = False
+    entry = make_entry(hass)
+    assert not await setup(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+    # A cached pinned sighting must not turn generic discovery from another
+    # proxy into an unbounded or early reload.
+    proxy.sees_heater = True
+
+    discovery = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_BLUETOOTH},
+        data=SimpleNamespace(name="AM6532<Dimplex>", address=ADDRESS, source=other.source),
+    )
+    assert discovery["reason"] == "already_configured"
+    fake_bt.advertise(other.source)
+    fake_bt.advertise(PROXY, observed_at=time.monotonic() - 10)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert proxy.clients == []
+
+    for _ in range(5):
+        fake_bt.advertise(PROXY)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.LOADED
+    assert len(proxy.clients) == 1
+    assert hass.states.get(UNIT).state == "celsius"
+
+    # Success ends the previous outage's retry budget. A new missed setup
+    # can recover even when it happens less than a minute later.
+    proxy.sees_heater = False
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+    fake_bt.advertise(PROXY)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.LOADED
+    assert len(proxy.clients) == 2
+
+
+async def test_a_failed_startup_recovery_leaves_the_native_retry_in_charge(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    proxy.sees_heater = False
+    entry = make_entry(hass)
+    assert not await setup(hass, entry)
+    proxy.pair_errors = [pair_failure(99)]
+    fake_bt.advertise(PROXY)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert len(proxy.clients) == 1
+
+    fake_bt.advertise(PROXY)  # a new watcher does not reset the retry budget
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(proxy.clients) == 1
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_disabling_a_startup_retry_prevents_advertisement_recovery(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    proxy.sees_heater = False
+    entry = make_entry(hass)
+    assert not await setup(hass, entry)
+    await hass.config_entries.async_set_disabled_by(
+        entry.entry_id, ConfigEntryDisabler.USER
+    )
+    fake_bt.advertise(PROXY)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert proxy.clients == []
+
+
 async def test_a_reload_names_the_device_after_the_current_title(hass, fake_bt) -> None:
     """Codex review: the first setup alone can't show a lost or stale name."""
     proxy = fake_bt.add()
@@ -172,7 +260,8 @@ async def test_runtime_rejection_starts_reauth_and_stops_polling(hass, fake_bt) 
     entry = make_entry(hass)
     await setup(hass, entry)
     proxy.clients[0].is_connected = False
-    proxy.pair_errors = [pair_failure(81)]
+    proxy.pair_errors = [pair_failure(99), pair_failure(81)]
+    await entry.runtime_data.async_refresh()
 
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -317,6 +406,75 @@ async def test_advertisement_on_the_pinned_proxy_refreshes_an_unavailable_heater
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert fake_bt.callbacks == []
+
+
+async def test_a_new_connectable_advertisement_recovers_after_the_first_miss(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    other = fake_bt.add(FakeProxy("14:C1:9F:22:4C:DA"))
+    entry = make_entry(hass)
+    await setup(hass, entry)
+    coordinator: DimplexCoordinator = entry.runtime_data
+    proxy.sees_heater = False
+    old_sighting = time.monotonic() - 1
+    await coordinator.async_refresh()
+    assert not coordinator.fresh
+    assert hass.states.get(UNIT).state == "celsius"
+
+    fake_bt.advertise(other.source)
+    fake_bt.advertise(PROXY, observed_at=old_sighting)
+    proxy.connectable = False
+    fake_bt.advertise(PROXY)
+    proxy.connectable = True
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(proxy.clients) == 1
+    assert not coordinator.fresh
+
+    for _ in range(5):
+        fake_bt.advertise(PROXY)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(proxy.clients) == 2
+    assert coordinator.fresh
+
+
+async def test_advertisement_bursts_do_not_keep_retrying_after_a_failed_recovery(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
+    entry = make_entry(hass)
+    await setup(hass, entry)
+    coordinator: DimplexCoordinator = entry.runtime_data
+    proxy.pair_errors = [pair_failure(99), pair_failure(99)]
+    await coordinator.async_refresh()
+    fake_bt.advertise(PROXY)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not coordinator.fresh
+    assert len(proxy.clients) == 3
+
+    fake_bt.advertise(PROXY)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(proxy.clients) == 3
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.fresh
+
+
+async def test_an_advertisement_does_not_restart_disabled_polling(hass, fake_bt) -> None:
+    proxy = fake_bt.add()
+    entry = make_entry(hass)
+    hass.config_entries.async_update_entry(entry, pref_disable_polling=True)
+    await setup(hass, entry)
+    coordinator: DimplexCoordinator = entry.runtime_data
+    proxy.sees_heater = False
+    await coordinator.async_refresh()  # a requested refresh, not a periodic poll
+    assert not coordinator.fresh
+
+    fake_bt.advertise(PROXY)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(proxy.clients) == 1
+    assert not coordinator.fresh
 
 
 async def test_command_rejection_starts_reauth(hass, fake_bt) -> None:
@@ -572,7 +730,7 @@ async def test_device_removal_only_when_absent(
 
 
 @pytest.mark.parametrize("code", [78, 80, 88])
-async def test_unconfirmed_smp_codes_at_setup_do_not_start_reauth(
+async def test_unconfirmed_smp_codes_at_setup_recover_without_reauth(
     hass, fake_bt, code
 ) -> None:
     """Only 81 is a hardware-confirmed wrong PIN (ledger H8)."""
@@ -582,7 +740,8 @@ async def test_unconfirmed_smp_codes_at_setup_do_not_start_reauth(
 
     await setup(hass, entry)
 
-    assert entry.state is ConfigEntryState.SETUP_RETRY
+    # The next advertisement can complete setup without asking for a PIN.
+    assert hass.states.get(UNIT).state == "celsius"
     assert reauth_flows(hass) == []
 
 
@@ -627,7 +786,7 @@ async def test_the_dimplex_settings_entry_unloads(hass) -> None:
     assert entry.state is ConfigEntryState.NOT_LOADED
 
 
-async def test_removing_an_entry_drops_its_repairs_and_backup(
+async def test_removing_an_entry_drops_its_retry_state_repairs_and_backup(
     hass, hass_storage
 ) -> None:
     entry = make_entry(hass)
@@ -635,6 +794,8 @@ async def test_removing_an_entry_drops_its_repairs_and_backup(
     pending_id = pending_issue_id(entry.entry_id)
     failing_since = hass.data.setdefault(FAILING_SINCE, {})
     failing_since[entry.entry_id] = dt_util.utcnow()
+    setup_retry = hass.data.setdefault(_SETUP_RETRY_AFTER, {})
+    setup_retry[entry.entry_id] = time.monotonic() + 60
     ir.async_create_issue(
         hass,
         DOMAIN,
@@ -657,6 +818,7 @@ async def test_removing_an_entry_drops_its_repairs_and_backup(
     await async_remove_entry(hass, entry)
 
     assert entry.entry_id not in failing_since
+    assert entry.entry_id not in setup_retry
     assert ir.async_get(hass).async_get_issue(DOMAIN, stall_id) is None
     assert ir.async_get(hass).async_get_issue(DOMAIN, pending_id) is None
     assert storage_key not in hass_storage

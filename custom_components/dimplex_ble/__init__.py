@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from homeassistant.components import bluetooth
+from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
@@ -14,6 +18,7 @@ from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util.hass_dict import HassKey
 
 from . import responder, settings
 from .const import (
@@ -25,6 +30,7 @@ from .const import (
     PLATFORMS,
     SCHEDULE_UPDATE_INTERVAL,
     SETTINGS_UPDATE_INTERVAL,
+    UPDATE_INTERVAL,
 )
 from .coordinator import DimplexConfigEntry, DimplexCoordinator
 from .entity import device_info_for_coordinator
@@ -36,6 +42,7 @@ from .stall import async_forget as async_forget_stall
 from .stall import async_poll_ok as async_poll_ok_stall
 
 _LOGGER = logging.getLogger(__name__)
+_SETUP_RETRY_AFTER: HassKey[dict[str, float]] = HassKey(f"{DOMAIN}_setup_retry_after")
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -121,12 +128,65 @@ async def async_setup_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> b
         manufacturer=device_info.manufacturer,
         name=device_info.name,
     )
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady:
+        _async_watch_setup_retry(hass, entry, link.address, link.source)
+        raise
+    _async_forget_setup_retry(hass, entry.entry_id)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(
         coordinator.async_add_listener(lambda: _async_sync_device(hass, coordinator))
     )
     return True
+
+
+@callback
+def _async_forget_setup_retry(hass: HomeAssistant, entry_id: str) -> None:
+    if attempts := hass.data.get(_SETUP_RETRY_AFTER):
+        attempts.pop(entry_id, None)
+
+
+@callback
+def _async_watch_setup_retry(
+    hass: HomeAssistant, entry: DimplexConfigEntry, address: str, source: str
+) -> None:
+    """Wake HA's pending setup retry once a fresh pinned advertisement arrives."""
+    attempts = hass.data.setdefault(_SETUP_RETRY_AFTER, {})
+    not_before = max(time.monotonic(), attempts.get(entry.entry_id, 0.0))
+
+    @callback
+    def _advertisement(info: BluetoothServiceInfoBleak) -> None:
+        nonlocal not_before
+        if (
+            entry.state is not ConfigEntryState.SETUP_RETRY
+            or entry.disabled_by
+            or entry.pref_disable_polling
+            or hass.is_stopping
+            or info.source != source
+            or not info.connectable
+            or info.time < not_before
+        ):
+            return
+        not_before = time.monotonic() + UPDATE_INTERVAL.total_seconds()
+        attempts[entry.entry_id] = not_before
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+
+    cancel_advertisements = bluetooth.async_register_advertisement_callback(
+        hass, _advertisement, address
+    )
+    stopped = False
+
+    @callback
+    def _entry_changed() -> None:
+        nonlocal stopped
+        if not stopped and entry.state is not ConfigEntryState.SETUP_RETRY:
+            stopped = True
+            cancel_advertisements()
+            # The dispatcher is iterating the entry's listeners.
+            hass.loop.call_soon(cancel_state_listener)
+
+    cancel_state_listener = entry.async_on_state_change(_entry_changed)
 
 
 @callback
@@ -182,6 +242,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> 
 
 async def async_remove_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> None:
     """Drop the entry's repairs and its schedule backup together with the entry."""
+    _async_forget_setup_retry(hass, entry.entry_id)
     async_forget_stall(hass, entry.entry_id)
     ir.async_delete_issue(hass, DOMAIN, pending_issue_id(entry.entry_id))
     await Store(

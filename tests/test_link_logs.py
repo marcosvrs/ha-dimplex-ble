@@ -106,8 +106,8 @@ async def test_an_unseen_heater_logs_the_route(hass, fake_bt, link_log) -> None:
         await make_link(hass).async_snapshot()
 
     assert link_log() == [
-        f"ROUTE_NOT_SEEN {ADDRESS} via {PROXY} scanner=False",
-        f"ROUTE_NOT_SEEN {ADDRESS} via {PROXY} scanner=True",
+        f"PROXY_UNAVAILABLE {ADDRESS} via {PROXY}",
+        f"ROUTE_NOT_SEEN {ADDRESS} via {PROXY}",
     ]
 
 

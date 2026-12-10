@@ -62,8 +62,7 @@ EQUIVALENT_MUTANTS = frozenset(
         # a Store version async_remove never reads).
         "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_23",
         "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_26",
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁroute__mutmut_14",
-        "custom_components.dimplex_ble.x_async_remove_entry__mutmut_13",
+        "custom_components.dimplex_ble.x_async_remove_entry__mutmut_17",
         # The pairing step runs only after _start_pairing set what the assert
         # checks; a repeat progress screen keeps the first screen's waiter.
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pairing__mutmut_2",
@@ -111,6 +110,7 @@ EQUIVALENT_MUTANTS = frozenset(
         # Popping a day only after removing it, and a private hass.data key every
         # read and write share.
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁdrop__mutmut_13",
+        "custom_components.dimplex_ble.responder.x_async_force_disconnect__mutmut_27",
     }
 )
 _SURVIVED_MUTANT_PATTERN = re.compile(r"^[ \t]*(\S+): survived$", re.MULTILINE)

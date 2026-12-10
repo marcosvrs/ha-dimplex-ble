@@ -29,7 +29,10 @@ from .const import DOMAIN, PROXY_LINKS
 from .errors import (
     BoostNotStartedError,
     CharacteristicError,
+    HeaterNotSeenError,
     HeaterUnavailableError,
+    ProxyUnavailableError,
+    ResponderMissingError,
     att_error_code,
     classify_pair_error,
     pair_error_code,
@@ -430,13 +433,18 @@ class HeaterLink:
     def route(self) -> tuple[BaseHaScanner, BLEDevice] | None:
         """Return the pinned scanner and device if it currently sees the heater."""
         scanner = bluetooth.async_scanner_by_source(self._hass, self.source)
-        if scanner is None or scanner.connector is None:
+        if scanner is None or not responder.can_route(self._hass, scanner):
             return None
+        device = self._device_seen_by(scanner)
+        return (scanner, device) if device is not None else None
+
+    def _device_seen_by(self, scanner: BaseHaScanner) -> BLEDevice | None:
+        """Return the device recorded by this scanner, not another proxy."""
         for seen in bluetooth.async_scanner_devices_by_address(
-            self._hass, self.address, connectable=True
+            self._hass, self.address
         ):
             if seen.scanner is scanner:
-                return scanner, seen.ble_device
+                return seen.ble_device
         return None
 
     def _log_read_failure(self, what: str, err: BaseException) -> None:
@@ -811,31 +819,26 @@ class HeaterLink:
     async def _route_and_connect(
         self, passkey: int | None, *, fresh: bool
     ) -> BaseBleakClient:
-        """Connect and pair over the pinned route; the caller holds the lease."""
-        scanner = bluetooth.async_scanner_by_source(self._hass, self.source)
-        route = self.route()
-        if route is None:
-            _LOGGER.debug(
-                "ROUTE_NOT_SEEN %s via %s scanner=%s",
-                self.address,
-                self.source,
-                scanner is not None,
-            )
-            if scanner is not None:
-                # A link the proxy leaked earlier keeps the heater from
-                # advertising: drop it, so the next update can find it. Under
-                # the proxy's security lock, so it never cuts a link a pairing
-                # on this proxy is still setting up.
-                async with _security_lock(self._hass, self.source):
-                    await responder.async_force_disconnect(
-                        self._hass, self.source, self.address
-                    )
-                # A dropped leaked link is a link-down: the heater settles too.
-                self._note_link_down()
-            raise HeaterUnavailableError("The pinned proxy does not see the heater")
-        scanner, device = route
-        assert scanner.connector is not None  # checked by route()
-        return await self._arm_connect_pair(scanner, device, passkey, fresh=fresh)
+        """Resolve the pinned proxy after both the lease and security wait."""
+        async with _security_lock(self._hass, self.source):
+            scanner = bluetooth.async_scanner_by_source(self._hass, self.source)
+            if (
+                scanner is None
+                or not scanner.connectable
+                or scanner.connector is None
+                or not responder.is_available(self._hass, self.source)
+            ):
+                _LOGGER.debug("PROXY_UNAVAILABLE %s via %s", self.address, self.source)
+                raise ProxyUnavailableError(
+                    "The pinned proxy cannot open Bluetooth connections"
+                )
+            if not responder.has_responder(self._hass, self.source):
+                raise ResponderMissingError("The pinned proxy has no PIN responder")
+            device = self._device_seen_by(scanner)
+            if device is None:
+                _LOGGER.debug("ROUTE_NOT_SEEN %s via %s", self.address, self.source)
+                raise HeaterNotSeenError("The pinned proxy does not see the heater")
+            return await self._arm_connect_pair(scanner, device, passkey, fresh=fresh)
 
     async def _take_link_lease(self) -> None:
         """Wait for a free link on the proxy (FIFO; see _ProxyLinks)."""
@@ -854,20 +857,31 @@ class HeaterLink:
         if lease is not None:
             _proxy_links(self._hass, self.source).release(lease)
 
-    async def _drop_leaked_link(self, lease: object | None) -> None:
-        """Force-disconnect after a connect given up mid-setup, then return its lease.
+    async def _finish_timeout_cleanup(self, scanner: BaseHaScanner) -> None:
+        """Keep the original lease and security lock through the cleanup request."""
+        await _await_to_end(
+            self._hass.async_create_task(self._try_disconnect_after_timeout(scanner))
+        )
 
-        The leaked link is in no slot allocation, so the lease stands for it
-        until the proxy dropped it.
-        """
-        try:
-            await responder.async_force_disconnect(
-                self._hass, self.source, self.address
-            )
+    async def _try_disconnect_after_timeout(self, scanner: BaseHaScanner) -> None:
+        """Request cleanup only on the same live proxy after an unresolved open."""
+        if bluetooth.async_scanner_by_source(self._hass, self.source) is not scanner:
+            return
+        allocations = scanner.get_allocations()
+        if (
+            allocations is None
+            or allocations.free == 0
+            or any(address.upper() == self.address for address in allocations.allocated)
+        ):
+            # Missing slot data cannot rule out another owner. A tracked
+            # connection is not the untracked link this action is meant for.
+            return
+        if await responder.async_force_disconnect(
+            self._hass, self.source, self.address
+        ):
+            # The request may have ended the link. Respect quiet time even
+            # though the proxy cannot confirm link-down for an untracked link.
             self._note_link_down()
-        finally:
-            if lease is not None:
-                _proxy_links(self._hass, self.source).release(lease)
 
     async def _arm_connect_pair(
         self,
@@ -877,29 +891,28 @@ class HeaterLink:
         *,
         fresh: bool,
     ) -> BaseBleakClient:
-        """Arm the responder, connect and pair under the proxy's security lock."""
+        """Arm and pair while the caller owns the proxy's security lock."""
         # The heater starts SMP the moment the link is up (Security Request), so
         # the responder must target it before connect, not after (hardware
         # 2026-11-24 16:13: armed 2 s after the link, passkey request missed).
         # The proxy holds ONE responder state for all its heaters, so only the
         # pairing holding the proxy's security lock may arm or clear it.
-        async with _security_lock(self._hass, self.source):
-            try:
-                # Inside the try: a cancellation after the proxy applied the arm
-                # but before its reply arrived must still clear it.
-                async with self._responder_lock:
-                    self._owns_responder = True
-                    await responder.async_arm(
-                        self._hass, self.source, self.address, passkey
-                    )
-                return await self._connect_and_pair(scanner, device, fresh=fresh)
-            finally:
-                await _await_to_end(
-                    self._hass.async_create_task(
-                        self._release_responder(),
-                        f"dimplex_ble responder clear {self.address}",
-                    )
+        try:
+            # A cancellation after the proxy applied the arm but before its
+            # reply arrived must still clear it.
+            async with self._responder_lock:
+                self._owns_responder = True
+                await responder.async_arm(
+                    self._hass, self.source, self.address, passkey
                 )
+            return await self._connect_and_pair(scanner, device, fresh=fresh)
+        finally:
+            await _await_to_end(
+                self._hass.async_create_task(
+                    self._release_responder(),
+                    f"dimplex_ble responder clear {self.address}",
+                )
+            )
 
     async def async_deliver_pin(self, passkey: int) -> None:
         """Arm ``passkey`` for this link's pairing that waits for its PIN.
@@ -970,15 +983,8 @@ class HeaterLink:
                 if connect.exception() is None:
                     self._client, self._scanner = client, scanner
                     await self._disconnect("cancelled_after_connect")
-                else:
-                    # The failed connect may have leaked a link, as below; in
-                    # the background, so the caller's cancellation can't skip
-                    # it. The task takes the lease along.
-                    lease, self._lease = self._lease, None
-                    self._hass.async_create_background_task(
-                        self._drop_leaked_link(lease),
-                        f"dimplex_ble force disconnect {self.address}",
-                    )
+                elif isinstance(connect.exception(), TimeoutError):
+                    await self._finish_timeout_cleanup(scanner)
             raise
         except _GATT_ERRORS as err:
             _LOGGER.debug(
@@ -988,13 +994,8 @@ class HeaterLink:
                 type(err).__name__,
                 err,
             )
-            # A connect given up mid-setup can leave the proxy's controller
-            # holding a link ESPHome no longer tracks (RC-3), which silences
-            # the heater until the proxy reboots: drop it now.
-            await responder.async_force_disconnect(
-                self._hass, self.source, self.address
-            )
-            self._note_link_down()
+            if isinstance(err, TimeoutError):
+                await self._finish_timeout_cleanup(scanner)
             raise HeaterUnavailableError("Connect failed") from err
         _LOGGER.debug(
             "CONNECT_RESULT %s ok %.2fs", self.address, time.monotonic() - started

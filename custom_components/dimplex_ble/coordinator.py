@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
-from math import isfinite
+from math import inf, isfinite
 from typing import Any, Final
 
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
@@ -156,6 +157,7 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         # Moves on before and after every setpoint write: a poll that started
         # before it ends may report the old target, so it teaches nothing.
         self._mode_targets_epoch = 0
+        self._next_advertisement_retry = -inf
 
     @property
     def requested(self) -> list[str]:
@@ -204,6 +206,9 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             ) from err
         except DimplexError as err:
             self._missed_polls += 1
+            self._next_advertisement_retry = max(
+                self._next_advertisement_retry, time.monotonic()
+            )
             stall.async_poll_failed(
                 self.hass,
                 self.config_entry.entry_id,
@@ -239,19 +244,27 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
     def async_handle_advertisement(
         self, service_info: BluetoothServiceInfoBleak
     ) -> None:
-        """Refresh at once when the pinned proxy sees an unavailable heater again.
-
-        Registered for every advertisement: a released heater re-sends identical
-        data, which change-driven callbacks never report.
-        """
+        """Recover after a miss when a new connectable advertisement arrives."""
         if (
-            self.last_update_success
+            not self._missed_polls
+            or self.data_or_none is None
             or service_info.source != self.link.source
+            or not service_info.connectable
+            or service_info.time < self._next_advertisement_retry
+            or self.config_entry.pref_disable_polling
             or isinstance(self.last_exception, ConfigEntryAuthFailed)
         ):
             return
-        # The native debouncer coalesces bursts of advertisements.
-        self.hass.async_create_task(self.async_request_refresh())
+        # Claim the retry before scheduling it: a failed retry plus an
+        # advertisement burst must not turn a single miss into a tight loop.
+        self._next_advertisement_retry = (
+            time.monotonic() + UPDATE_INTERVAL.total_seconds()
+        )
+        self.config_entry.async_create_task(
+            self.hass,
+            self.async_request_refresh(),
+            name=f"{self.name} advertisement recovery",
+        )
 
     async def async_write(
         self,
