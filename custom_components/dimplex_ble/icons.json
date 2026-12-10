@@ -120,6 +120,9 @@
     "get_gatt_services": {
       "service": "mdi:bluetooth-settings"
     },
+    "capture_protocol": {
+      "service": "mdi:clipboard-pulse-outline"
+    },
     "set_schedule": {
       "service": "mdi:calendar-edit"
     },

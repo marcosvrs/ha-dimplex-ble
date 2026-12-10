@@ -8,11 +8,13 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import probatio as vol
 import pytest
 from conftest import ADDRESS, PIN, PROXY, FakeProxy, add_settings, pair_failure
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import EVENT_CALL_SERVICE, EVENT_HOMEASSISTANT_STOP
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
@@ -40,7 +42,7 @@ from custom_components.dimplex_ble.errors import (
     HeaterAuthError,
     HeaterUnavailableError,
 )
-from custom_components.dimplex_ble.protocol import SOUND
+from custom_components.dimplex_ble.protocol import CLOCK, SCHEDULE, SOUND
 from custom_components.dimplex_ble.schedule_keeper import pending_issue_id
 from custom_components.dimplex_ble.stall import FAILING_SINCE, stall_issue_id
 
@@ -425,6 +427,90 @@ async def test_get_gatt_services_action(hass, fake_bt) -> None:
             return_response=True,
         )
     assert err.value.translation_key == "cannot_connect"
+
+
+@pytest.mark.parametrize("has_lcd_timeout", [True, False])
+async def test_capture_protocol_restricts_reads_and_only_writes_a_selector(
+    hass, fake_bt, hass_admin_user, hass_read_only_user, has_lcd_timeout
+) -> None:
+    proxy = fake_bt.add()
+    captured = {
+        (0, 0x1023): b"\x15\x05",
+        (0, 0x1006): b"\x07\x00\x1e\x00",
+        (0, 0x1017): b"\x01\x7c",
+        (2, 0x100A): b"\x01",
+        (3, 0x1022): b"\x00\x00\x00\x00",
+        (3, 0x1029): b"\x9e\xff\x96",
+    }
+    if has_lcd_timeout:
+        captured[(2, 0x100B)] = b"\x05"
+    for address, value in captured.items():
+        if address not in proxy.values:
+            proxy.services.add(address)
+        proxy.values[address] = value
+    proxy.services.add(CLOCK)
+    proxy.values[CLOCK] = bytes.fromhex("14 1a 0b 19 01 0e 00")
+    proxy.services.add(SCHEDULE)
+    day = bytes.fromhex("00 03 02 06 1e 09 1e 15 05") + bytes(22)
+    proxy.schedule = {(3, 2): day}
+    proxy.values[SCHEDULE] = bytes(31)
+    entry = make_entry(hass)
+    await setup(hass, entry)
+    proxy.events.clear()
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, ADDRESS.lower()), entry.entry_id
+    )
+    data = {"device_id": device.id, "programme": "user_timer", "day": "wed"}
+
+    async def capture(args, user):
+        return await hass.services.async_call(
+            DOMAIN,
+            "capture_protocol",
+            args,
+            blocking=True,
+            return_response=True,
+            context=Context(user_id=user.id),
+        )
+
+    with pytest.raises(Unauthorized):
+        await capture(data, hass_read_only_user)
+    with pytest.raises(vol.Invalid):
+        await capture({**data, "day": "invalid"}, hass_admin_user)
+    assert proxy.events == []
+
+    response = await capture(data, hass_admin_user)
+    assert response == {
+        "records": {
+            "target_temperature": "15 05",
+            "setpoint_range": "07 00 1e 00",
+            "max_boost_duration": "01 7c",
+            "backlight_timeout": "01",
+            "lcd_timeout": "05" if has_lcd_timeout else None,
+            "backlight_configuration": "00 00 00 00",
+            "backlight_level": "9e ff 96",
+            "schedule_day": day.hex(" "),
+        }
+    }
+    assert [event[1][4:8] for event in proxy.events if event[0] == "read"] == [
+        "1023",
+        "1006",
+        "1017",
+        "100a",
+        *(["100b"] if has_lcd_timeout else []),
+        "1022",
+        "1029",
+        "1002",
+    ]
+    assert [event[2] for event in proxy.events if event[0] == "write"] == [
+        b"\x00\x03\x02"
+    ]
+    assert sum(event[0] == "connect" for event in proxy.events) == 1
+
+    proxy.fail_read((0, 0x1017), TimeoutError())
+    with pytest.raises(HomeAssistantError) as err:
+        await capture(data, hass_admin_user)
+    assert err.value.translation_key == "cannot_connect"
+    assert str(err.value.__cause__) == "GATT capture protocol failed"
 
 
 @pytest.mark.parametrize(("present", "allowed"), [(True, False), (False, True)])

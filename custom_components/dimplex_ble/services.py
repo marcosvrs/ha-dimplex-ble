@@ -1,4 +1,4 @@
-"""Actions: read, save and restore timer programme schedules; GATT metadata."""
+"""Actions for timer programmes, Bluetooth metadata and protocol diagnostics."""
 
 from __future__ import annotations
 
@@ -61,6 +61,15 @@ _PROGRAMME_SCHEMA = probatio.Schema(
 )
 
 
+_CAPTURE_SCHEMA = probatio.Schema(
+    {
+        probatio.Required(_DEVICE_ID): cv.string,
+        probatio.Required("programme"): probatio.In(list(SCHEDULE_PROGRAMMES)),
+        probatio.Required("day"): probatio.In(DAYS),
+    }
+)
+
+
 def _week_json(week: list[tuple[SchedulePeriod, ...] | None]) -> dict[str, Any]:
     """Name the days; an unknown day is None."""
     return {
@@ -88,6 +97,17 @@ def async_setup_services(hass: HomeAssistant) -> None:
             coordinator.link.async_gatt_services()
         )
         return cast(ServiceResponse, {"services": services})
+
+    async def async_capture_protocol(call: ServiceCall) -> ServiceResponse:
+        """Capture fixed protocol records and one selected timer day."""
+        coordinator = _get_entry(call).runtime_data
+        records = await coordinator.async_command(
+            coordinator.link.async_capture_protocol(
+                SCHEDULE_PROGRAMMES[call.data["programme"]],
+                DAYS.index(call.data["day"]),
+            )
+        )
+        return cast(ServiceResponse, {"records": records})
 
     async def async_set_schedule(call: ServiceCall) -> None:
         """Save the same periods to the chosen days of one programme."""
@@ -160,5 +180,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
         "get_gatt_services",
         async_get_gatt_services,
         schema=_DEVICE_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    service.async_register_admin_service(
+        hass,
+        DOMAIN,
+        "capture_protocol",
+        async_capture_protocol,
+        schema=_CAPTURE_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )

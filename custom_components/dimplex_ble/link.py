@@ -44,6 +44,7 @@ from .protocol import (
     SCHEDULE,
     SCHEDULE_DAYS,
     SETPOINT,
+    SETPOINT_RANGE,
     SNAPSHOT_FIELDS,
     TRAC,
     UI_VERSION,
@@ -578,6 +579,30 @@ class HeaterLink:
                 }
                 for service in client.services or ()
             ]
+
+    async def async_capture_protocol(
+        self, programme: int, day: int
+    ) -> dict[str, str | None]:
+        """Return allowlisted raw records without changing heater settings."""
+        selector = encode_schedule_request(programme, day)
+        async with self._operation("capture protocol", check_clock=False) as client:
+            records = {
+                name: await _read_optional(client, address)
+                for name, address in (
+                    ("target_temperature", SETPOINT),
+                    ("setpoint_range", SETPOINT_RANGE),
+                    ("max_boost_duration", MAX_BOOST_DURATION),
+                    ("backlight_timeout", (2, 0x100A)),
+                    ("lcd_timeout", (2, 0x100B)),
+                    ("backlight_configuration", (3, 0x1022)),
+                    ("backlight_level", (3, 0x1029)),
+                )
+            }
+            records["schedule_day"] = await _read_selector(client, SCHEDULE, selector)
+        return {
+            name: raw.hex(" ") if raw is not None else None
+            for name, raw in records.items()
+        }
 
     async def async_flash(
         self, image: ota.Image, progress: Callable[[float], None] | None = None

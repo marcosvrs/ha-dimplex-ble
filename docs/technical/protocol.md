@@ -47,6 +47,7 @@ The integration checks each characteristic's GATT properties before it touches t
 - **Selector read**: a write of a selector, then a read of the same characteristic. Both run inside one link operation.
 - **Read then write**: some records are read and rewritten inside one link operation. A change made on the heater since the last poll is kept.
 - **Metadata**: the `dimplex_ble.get_gatt_services` action returns discovered UUIDs and properties, labels exact matches in the EP4213 registry as `ep4213_name`, and lists discovered descriptors. It does not read the listed values or infer capabilities from a label.
+- **Protocol capture**: admins can run `dimplex_ble.capture_protocol` with a heater, timer programme and day. It reads a fixed set of temperature, Boost and display records over one connection, selecting the requested timer day without saving it. The response gives raw wire bytes as spaced hex, or `null` when the characteristic is missing or has no read property. It never writes the clock or changes settings. The selected timer record can reveal household schedule times.
 
 ## Connection and pairing
 
