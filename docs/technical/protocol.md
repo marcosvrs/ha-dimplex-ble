@@ -87,7 +87,7 @@ The table lists every characteristic the integration reads or writes. Details fo
 | `0/0x1011` | ErrorStatus | 1 | Read | Unsigned integer. `0` is no error; codes 20 to 61 follow the PLXE Series C manual, Issue 7, page 26 | Error code sensor | `00` read on AM6532, 2026-11-19 |
 | `0/0x1016` | Setback | 2 | Read, then write | See [Setback](#setback) | Setback switch, Setback temperature number | Verified on AM2086: on and off 2026-11-24, temperature 2026-11-25 |
 | `0/0x1023` | CurrentSetTemperature | 2 | Read, write | `[whole °C, tenths]`; `00 00` reads as unknown. HA still writes whole degrees | Climate target temperature; Boost start | Whole-degree writes verified ([capability matrix](research/capability-matrix.md)) |
-| `0/0x1027` | RunbackTime | 2 | Read, write | Boost minutes left, little-endian 16-bit | Boost preset | Verified on AM2086, 2026-11-25 |
+| `0/0x1027` | RunbackTime | 2 | Read, write | Boost minutes left, little-endian 16-bit | Boost preset and Boost time remaining sensor | Verified on AM2086, 2026-11-25 |
 | `0/0x1028` | RunbackSetpoint | 2 | Read, write | `[°C, 0]`; `0` or a nonzero second byte reads as unknown | Boost temperature number; Boost start | Verified on AM2086, 2026-11-25 |
 | `0/0x102A` | AwayMode | 7 | Read, then write | See [Away](#away) | Away preset, Away return time, Away temperature | Verified on AM6532 and AM2086, 2026-11-24 |
 | `1/0x0002` | Trac | 3 | Selector read | Selector `1`. Reply `[1, active, output %]`: active `00` or `01`, output 0 to 100 | Climate HVAC action, Output power sensor, Calculated power sensor, Estimated energy sensor | Verified on AM6532: `01 01 64` while heating, `01 00 00` idle |

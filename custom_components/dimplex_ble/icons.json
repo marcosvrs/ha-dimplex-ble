@@ -59,6 +59,9 @@
       }
     },
     "sensor": {
+      "boost_time_remaining": {
+        "default": "mdi:timer-outline"
+      },
       "error_code": {
         "default": "mdi:alert-circle-outline",
         "state": {

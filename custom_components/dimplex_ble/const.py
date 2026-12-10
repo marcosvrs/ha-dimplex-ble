@@ -49,6 +49,7 @@ PLATFORMS = (
 UNIQUE_ID_SUFFIXES = frozenset(
     {
         "heater",
+        "boost_time_remaining",
         "away_until",
         "temperature_unit",
         "error_code",
