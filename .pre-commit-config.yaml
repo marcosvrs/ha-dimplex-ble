@@ -36,8 +36,8 @@ repos:
         files: ^(?!docs/)(?!.*\.md$)
         stages: [pre-push]
       - id: full-mutation-testing
-        name: Full mutation testing
-        entry: bash scripts/run_mutation_testing.sh
+        name: Full mutation testing (reuse exact local proof)
+        entry: .venv/bin/python scripts/local_mutation_gate.py --pre-push
         language: system
         pass_filenames: false
         # Same rule as CI: a push of documentation alone skips it.

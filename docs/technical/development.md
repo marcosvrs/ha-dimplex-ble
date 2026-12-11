@@ -40,10 +40,9 @@ The format check is a separate CI step: neither the pre-commit hooks nor the gat
 ```bash
 .venv/bin/ruff format --check custom_components/dimplex_ble
 bash scripts/run_quality_gates.sh
-bash scripts/run_mutation_testing.sh
+.venv/bin/python scripts/local_mutation_gate.py
 ```
-
-The first command fails when any file in the integration needs reformatting. The second command runs the lint, test and coverage gates in order and stops at the first failure. The third command runs the full mutation test and enforces the mutation score; it takes 10 to 20 minutes. The pre-push hook runs the second and third commands, and skips them by the same rule as CI when the push changes only `docs/` and Markdown files. pre-commit takes the changed files from the first branch of a push only, so push one branch at a time: in `git push --all`, a docs-only branch listed first would skip the checks for a code branch after it.
+The first command checks formatting. The second runs lint, tests and coverage. The third validates the complete mutation score from the committed Git tree. The pre-push hook checks the outgoing target tree and can reuse its local preflight proof if the tree, installed environment and complete verdicts still match. It accepts one checked-out branch per push: tags and multi-ref pushes are unsupported. If it cannot identify exactly one outgoing target, it fails with an actionable message rather than silently validating `HEAD`. It also refuses an outgoing tree that differs from the checked-out runner tree. Otherwise it runs the clean full gate in a temporary snapshot when evidence is unavailable. For a dirty worktree or for investigating individual mutants, use `bash scripts/run_mutation_testing.sh`; it does not create reusable proof. Docs-only pushes skip the two full gates. Push one branch at a time.
 
 ### Inside run_quality_gates.sh
 
@@ -63,7 +62,7 @@ The Ruff rules are `E`, `F`, `I`, `UP`, `B` and `ASYNC`, with line length 88 and
 - any mutant survives that is not in that equivalent list, so a new survivor needs a test, or a one-line reason in the list when no input can tell it from the original;
 - any generated mutant has no result.
 
-Every run tests every mutant, in CI on pull requests and on `main`, and in the pre-push hook.
+The full gate requires a verdict for every mutant, whether from a clean execution or a verified exact-input result. Scoped shadow results never satisfy it.
 
 #### Shards in CI
 
@@ -71,6 +70,11 @@ CI splits the run over six parallel `mutation` jobs. Each job passes its shard's
 
 The merge fails unless every mutant belongs to exactly one shard's patterns, has a result in exactly one shard, and every shard is present. When you add a module, or a class to `link.py`, add it to a shard in `scripts/mutation_shards.py`; the merge tells you which mutants no shard covers.
 
+The weekly scheduled run and manual dispatch run clean. For every triggered workflow, all six mutation shards run and `Mutation score` remains required; it merges the six results and fails if a shard fails or is cancelled. Hosted cross-run mutation-evidence reports are advisory only and never bypass a shard or score check.
+
+Run the local gate on one checked-out branch at a time and push that branch by itself. The managed pre-push hook checks the outgoing branch pre-commit reports; it does not inspect the raw multi-ref push list. Tags and multi-ref pushes are outside this workflow.
+
+PRs also upload `mutation-shadow-*`: a projection of which full-run verdicts a conservative scoped policy would have selected. It does not execute a second matrix, measure scoped wall time, or block the PR. Test, fixture, transport, write and storage changes use the full scope. Compare at least ten representative reports before considering a narrower required check. To compare engines independently, run `bash scripts/benchmark_mutation.sh /absolute/path/to/new-output-directory`; it uses an isolated committed snapshot and the Socket Firewall installer.
 To test one module while writing tests, run mutmut on it alone:
 
 ```bash
@@ -112,24 +116,24 @@ Older tests cover one module or rule each, many of them on internals:
 - **`test_datetime.py`**: the Away return time entity
 - **`test_discovery.py`**: advertisement name matching
 - **`test_energy.py`**: estimated energy integration
-- **`test_entities.py`**: entity values, availability and writes
-- **`test_errors.py`**: native BLE errors translated into the integration's errors
-- **`test_fast_poll.py`**: grouped reads and the fast connection parameters once per link
-- **`test_link.py`**: contract tests for `HeaterLink`: call order, errors, cancellation
-- **`test_link_lease.py`**: the per-proxy link lease
-- **`test_link_logs.py`**: the tagged debug lines used to diagnose pairing on hardware
-- **`test_link_settle.py`**: the 10 second settle time
-- **`test_number.py`**: temperature numbers and the offset
-- **`test_optimistic.py`**: a change shows at once, and a failed write shows the heater's value
+- **`test_entities.py**: entity values, availability and writes
+- **`test_errors.py**: native BLE errors translated into the integration's errors
+- **`test_fast_poll.py**: grouped reads and the fast connection parameters once per link
+- **`test_link.py**: contract tests for `HeaterLink`: call order, errors, cancellation
+- **`test_link_lease.py**: the per-proxy link lease
+- **`test_link_logs.py**: the tagged debug lines used to diagnose pairing on hardware
+- **`test_link_settle.py**: the 10 second settle time
+- **`test_number.py**: temperature numbers and the offset
+- **`test_optimistic.py**: a change shows at once, and a failed write shows the heater's value
 - **`test_ota.py`** and **`test_ota_link.py`**: image checks, frames and the update over the fake link
-- **`test_protocol.py`** and **`test_protocol_validation.py`**: byte encoding and decoding, and the limits the encoders enforce
-- **`test_responder.py`**: the PIN responder actions, looked up by scanner source
-- **`test_runtime.py`**: entry lifecycle, coordinator, diagnostics, actions and the dashboard category rule
-- **`test_schedule.py`** and **`test_schedule_keeper.py`**: schedule reads, saves, the backup and the pending queue, and their storage
-- **`test_switch.py`**: switches, including Setback and Advance
-- **`test_target_temperature.py`**: the temperature a heater heats towards, Auto included
-- **`test_translations.py`**: every key the code produces has a text and an icon, and every exception and repair text is used
-- **`test_update.py`**: the update entity, the sign-in fields and the shared account
+- **`test_protocol.py`** and **`test_protocol_validation.py**: byte encoding and decoding, and the limits the encoders enforce
+- **`test_responder.py**: the PIN responder actions, looked up by scanner source
+- **`test_runtime.py**: entry lifecycle, coordinator, diagnostics, actions and the dashboard category rule
+- **`test_schedule.py** and **`test_schedule_keeper.py**: schedule reads, saves, the backup and the pending queue, and their storage
+- **`test_switch.py**: switches, including Setback and Advance
+- **`test_target_temperature.py**: the temperature a heater heats towards, Auto included
+- **`test_translations.py**: every key the code produces has a text and an icon, and every exception and repair text is used
+- **`test_update.py**: the update entity, the sign-in fields and the shared account
 
 ### The fake proxy and client
 
@@ -247,7 +251,7 @@ rsync -a --delete --exclude __pycache__ \
   <user>@<home-assistant-host>:<config-dir>/custom_components/dimplex_ble/
 ```
 
-This command mirrors `custom_components/dimplex_ble` into the `custom_components` folder of the Home Assistant configuration directory. Replace the placeholders with your own host and path. Restart Home Assistant afterwards, because a reload does not pick up changed Python modules.
+This command mirrors `custom_components/dimplex_ble` into the `custom_components` folder of the Home Assistant configuration directory. Replace the placeholders with your own user and path. Restart Home Assistant afterwards, because a reload does not pick up changed Python modules.
 
 ### Logging for a test run
 
@@ -274,7 +278,7 @@ Commit subjects follow these conventions:
 
 - **Type prefix**: `feat`, `fix`, `refactor`, `docs`, `test`, `chore` or `ci`, with an optional scope such as `(ota)` or `(config-flow)`
 - **Subject**: lower case, present tense, describing the behavior a user sees, for example `fix: only the climate entity appears on dashboards by default`
-- **Body**: the evidence behind the change (heater, date, raw bytes before and after, and whether the value was restored), or the review that found the problem
+- **Body**: the evidence behind the problem and fix, such as the heater's displayed and raw values, the feature behavior and its restoration or the review that found the issue
 - **Trailer**: commits written with an artificial intelligence assistant end with a `Co-Authored-By` line
 
 ### Branches and pull requests
@@ -298,7 +302,5 @@ Every feature goes through three steps in order:
 - **Implementation with tests**: add the encoding to `protocol.py`, teach the fakes the observed behavior and keep the gates at 100%
 
 The `get_gatt_services` action lists services and characteristic properties without reading values. Use it to find a characteristic before the first read. Record each result with the date, the heater model, the raw bytes and the restore in the commit body and in the research archive. The Boost temperature commit (`d4d7e7e`) shows the expected form.
-
-### What stays out
 
 Some heater parameters must not be exposed at all, such as the PIN lock, factory reset, test modes and pairing mode ([ledger](research/investigation-2026-11-24/ledger.md)). When a pairing or reconnect fails during an experiment, isolate Home Assistant, the ESPHome API client, the proxy's bond state, the route and the heater before blaming the heater, as `AGENTS.md` requires.
