@@ -247,7 +247,7 @@ async def _await_to_end(task: asyncio.Task[Any]) -> None:
     if cancelled:
         if not task.cancelled():
             task.exception()  # retrieved; the caller's cancellation wins
-        raise asyncio.CancelledError
+        raise asyncio.CancelledError from None
     task.result()
 
 
@@ -271,6 +271,21 @@ def _find_characteristic(
             if characteristic is not None:
                 return characteristic
     return None
+
+
+def _selector_characteristic(
+    client: BaseBleakClient, address: GattAddress
+) -> BleakGATTCharacteristic | None:
+    """Return a selector characteristic only when it supports read and write."""
+    characteristic = _find_characteristic(client, address)
+    if characteristic is None:
+        return None
+    properties = characteristic.properties
+    if "read" not in properties or not (
+        "write" in properties or "write-without-response" in properties
+    ):
+        return None
+    return characteristic
 
 
 async def _read_optional(client: BaseBleakClient, address: GattAddress) -> bytes | None:
@@ -298,15 +313,12 @@ async def _read_selector(
     client: BaseBleakClient, address: GattAddress, selector: int | bytes
 ) -> bytes | None:
     """Write a read-only selector, then read the selected value."""
-    characteristic = _find_characteristic(client, address)
-    if characteristic is None or "read" not in characteristic.properties:
-        return None
-    properties = characteristic.properties
-    if "write" not in properties and "write-without-response" not in properties:
+    characteristic = _selector_characteristic(client, address)
+    if characteristic is None:
         return None
     payload = bytes((selector, 0, 0)) if isinstance(selector, int) else selector
     await client.write_gatt_char(
-        characteristic, payload, response="write" in properties
+        characteristic, payload, response="write" in characteristic.properties
     )
     return await _read_optional(client, address)
 
@@ -316,6 +328,14 @@ type ScheduleReadback = dict[
     int, dict[int, tuple[SchedulePeriod, ...] | UnconfirmedSchedule]
 ]
 type ScheduleWrites = dict[int, dict[int, ScheduleWrite]]
+
+
+@dataclass(frozen=True, slots=True)
+class SchedulePoll:
+    """Selected schedule days and whether the selector is supported."""
+
+    schedules: dict[int, WeekSchedule]
+    supported: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,16 +359,26 @@ async def _read_schedule_day(
 
 
 async def _read_schedules(
-    client: BaseBleakClient, programmes: tuple[int, ...]
-) -> dict[int, WeekSchedule]:
-    """Read 7 days (Monday first) of each timer programme: select, then read."""
+    client: BaseBleakClient, pairs: tuple[tuple[int, int], ...]
+) -> SchedulePoll:
+    """Read only due programme/day pairs; an absent selector is unsupported."""
+    if not pairs:
+        return SchedulePoll({}, True)
+    if _selector_characteristic(client, SCHEDULE) is None:
+        return SchedulePoll({}, False)
     schedules: dict[int, WeekSchedule] = {}
-    for programme in programmes:
-        schedules[programme] = [
-            await _read_schedule_day(client, programme, day)
-            for day in range(SCHEDULE_DAYS)
-        ]
-    return schedules
+    for programme, day in pairs:
+        try:
+            periods = await _read_schedule_day(client, programme, day)
+        except _GATT_ERRORS:
+            if not client.is_connected:
+                raise
+            # A connected selector failure is local to this day; keep earlier
+            # results and continue trying the remaining selectors.
+            continue
+        week = schedules.setdefault(programme, [None] * SCHEDULE_DAYS)
+        week[day] = periods
+    return SchedulePoll(schedules, True)
 
 
 async def _together(tasks: list[asyncio.Task[Any]]) -> None:
@@ -367,7 +397,7 @@ async def _together(tasks: list[asyncio.Task[Any]]) -> None:
         cancelled = False
         while not all(task.done() for task in tasks):
             try:
-                await asyncio.wait(tasks)
+                await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
             except asyncio.CancelledError:
                 cancelled = True
         if cancelled:
@@ -480,24 +510,14 @@ class HeaterLink:
     async def async_snapshot(
         self,
         settings: tuple[GattAddress, ...] = (),
-        programmes: tuple[int, ...] = (),
-    ) -> tuple[
-        HeaterSnapshot, dict[GattAddress, bytes | None], dict[int, WeekSchedule]
-    ]:
-        """Read the snapshot, then any due settings and programmes, in one operation.
-
-        Every poll uses it, so slow reads never need their own connection. A
-        failed settings read does not fail the snapshot: that setting and the
-        rest are omitted (and retried next poll). The schedule read is separate,
-        so a settings failure never suppresses it.
-        """
+        programmes: tuple[tuple[int, int], ...] = (),
+    ) -> tuple[HeaterSnapshot, dict[GattAddress, bytes | None], SchedulePoll]:
+        """Read the snapshot and any due schedules in one operation."""
         started = time.monotonic()
         values: dict[GattAddress, bytes | None] = {}
-        schedules: dict[int, WeekSchedule] = {}
+        schedules = SchedulePoll({}, True)
         async with self._operation("snapshot") as client:
             snapshot = await _read_snapshot(client)
-            # A slow read may fail on its own; a link that ended with it fails
-            # the poll (re-raised), so a lost heater never counts as answering.
             try:
                 for address in settings:
                     values[address] = await _read_optional(client, address)
@@ -510,7 +530,6 @@ class HeaterLink:
             except _GATT_ERRORS as err:
                 if not client.is_connected:
                     raise
-                schedules = {}
                 self._log_read_failure("schedules", err)
         _LOGGER.debug(
             "GATT %s snapshot+settings ok %.2fs",

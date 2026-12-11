@@ -1,16 +1,16 @@
 """Keep a heater's timer programmes safe: a backup copy and changes not yet saved.
 
-The heater runs its programmes on its own, so a change only has to reach it
-once. If the heater cannot be reached, the change waits here (on disk, across
-restarts) and is written after the next successful poll. The backup is seeded
-from the first complete read and then follows only the changes saved through
-Home Assistant, so a heater reset to its factory schedule never overwrites it.
+The heater can forget its schedules after a power cut. Keep the last known
+week for restoring, and keep edits the heater has not yet confirmed across a
+Home Assistant restart.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import time
+from itertools import pairwise
+from math import isfinite
 from typing import Any
 from uuid import uuid4
 
@@ -19,7 +19,13 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
-from .protocol import SCHEDULE_DAYS, SchedulePeriod, UnconfirmedSchedule
+from .protocol import (
+    SCHEDULE_DAYS,
+    SCHEDULE_PERIODS,
+    SCHEDULE_PROGRAMMES,
+    SchedulePeriod,
+    UnconfirmedSchedule,
+)
 
 STORAGE_VERSION = 1
 SAVE_DELAY_S = 1
@@ -46,31 +52,71 @@ def pending_issue_id(entry_id: str) -> str:
 
 
 def day_to_json(periods: Day) -> list[list[Any]]:
-    """Encode one day as ``[["06:30", "08:00", 21], ...]``."""
+    """Encode one day as ``[[\"06:30\", \"08:00\", 21], ...]``."""
     return [[f"{p.start:%H:%M}", f"{p.end:%H:%M}", p.temperature_c] for p in periods]
 
 
-def _day_from_json(raw: list[list[Any]]) -> Day:
-    return tuple(
-        SchedulePeriod(time.fromisoformat(start), time.fromisoformat(end), temp)
-        for start, end, temp in raw
-    )
+def _day_from_json(raw: object, *, writable: bool = False) -> Day:
+    """Decode a day representable by the schedule byte codec."""
+    if not isinstance(raw, list) or len(raw) > SCHEDULE_PERIODS:
+        raise ValueError("Invalid schedule day")
+    periods: list[SchedulePeriod] = []
+    for slot in raw:
+        if not isinstance(slot, list) or len(slot) != 3:
+            raise ValueError("Invalid schedule slot")
+        start_raw, end_raw, temperature = slot
+        if (
+            not isinstance(start_raw, str)
+            or len(start_raw) != 5
+            or start_raw[2] != ":"
+            or not isinstance(end_raw, str)
+            or len(end_raw) != 5
+            or end_raw[2] != ":"
+            or type(temperature) not in (int, float)
+            or temperature <= 0
+            or temperature > (255 if writable else 255.9)
+            or not isfinite(temperature)
+        ):
+            raise ValueError("Invalid schedule slot")
+        start = time.fromisoformat(start_raw)
+        end = time.fromisoformat(end_raw)
+        if not start < end:
+            raise ValueError("Invalid schedule period")
+        encoded_temp = temperature * 10
+        if writable and temperature != int(temperature):
+            raise ValueError("Invalid schedule temperature")
+        if encoded_temp != int(encoded_temp):
+            raise ValueError("Invalid schedule temperature")
+        periods.append(SchedulePeriod(start, end, temperature))
+    periods.sort(key=lambda period: period.start)
+    if any(current.start < previous.end for previous, current in pairwise(periods)):
+        raise ValueError("Overlapping schedule periods")
+    return tuple(periods)
 
 
 def _intent_from_json(value: object, preset: str) -> PendingIntent:
+    """Decode persisted confirmation metadata, rejecting incomplete values."""
     # Older queues could have been written before a disconnect. With no
     # pre-write day on record they may be confirmed, but must never be retried.
+    fallback = (f"legacy:{preset}", True, UnconfirmedSchedule(None))
     if not isinstance(value, list) or not 2 <= len(value) <= 3:
-        return (f"legacy:{preset}", True, UnconfirmedSchedule(None))
+        return fallback
     request, restore, *previous = value
-    if not isinstance(request, str) or not isinstance(restore, bool):
-        return (f"legacy:{preset}", True, UnconfirmedSchedule(None))
+    if (
+        not isinstance(request, str)
+        or not request.strip()
+        or not isinstance(restore, bool)
+    ):
+        return fallback
+        return fallback
     if not previous:
         return (request, restore, None)
+    if previous[0] is None:
+        return (request, restore, UnconfirmedSchedule(None))
     try:
-        before = _day_from_json(previous[0]) if isinstance(previous[0], list) else None
+        before = _day_from_json(previous[0])
     except TypeError, ValueError:
-        before = None
+        return fallback
     return (request, restore, UnconfirmedSchedule(before))
 
 
@@ -85,32 +131,60 @@ class ScheduleKeeper:
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.schedules"
         )
-        # Programme -> 7 days (Monday first); a day is None while unknown.
         self.backup: dict[str, list[Day | None]] = {}
-        # Programme -> day -> periods still to be written to the heater.
         self.pending: ScheduleChanges = {}
         self._intents: dict[DayKey, PendingIntent] = {}
         self._changed = False
 
     async def async_load(self) -> None:
-        """Load the backup and the pending changes saved before a restart."""
+        """Load the backup and pending changes saved before a restart."""
         data = await self._store.async_load() or {}
-        self.backup = {
-            preset: [None if day is None else _day_from_json(day) for day in week]
-            for preset, week in data.get("backup", {}).items()
-        }
-        self.pending = {
-            preset: {int(day): _day_from_json(periods) for day, periods in days.items()}
-            for preset, days in data.get("pending", {}).items()
-        }
+        self.backup = {}
+        raw_backup = data.get("backup", {}) if isinstance(data, dict) else {}
+        if isinstance(raw_backup, dict):
+            for preset, week in raw_backup.items():
+                if (
+                    preset not in SCHEDULE_PROGRAMMES
+                    or not isinstance(week, list)
+                    or len(week) != SCHEDULE_DAYS
+                ):
+                    continue
+                decoded: list[Day | None] = []
+                for raw_day in week:
+                    if raw_day is None:
+                        decoded.append(None)
+                    else:
+                        try:
+                            decoded.append(_day_from_json(raw_day))
+                        except TypeError, ValueError:
+                            decoded.append(None)
+                self.backup[preset] = decoded
+
+        self.pending = {}
         self._intents = {}
-        intents = data.get("pending_intents", {})
-        for preset, days in self.pending.items():
-            saved = intents.get(preset, {})
-            for day in days:
-                self._intents[preset, day] = _intent_from_json(
-                    saved.get(str(day)), preset
-                )
+        raw_pending = data.get("pending", {}) if isinstance(data, dict) else {}
+        raw_intents = data.get("pending_intents", {}) if isinstance(data, dict) else {}
+        if isinstance(raw_pending, dict):
+            for preset, days in raw_pending.items():
+                if preset not in SCHEDULE_PROGRAMMES or not isinstance(days, dict):
+                    continue
+                for raw_index, raw_periods in days.items():
+                    if raw_index not in ("0", "1", "2", "3", "4", "5", "6"):
+                        continue
+                    index = int(raw_index)
+                    try:
+                        periods = _day_from_json(raw_periods, writable=True)
+                    except TypeError, ValueError:
+                        continue
+                    self.pending.setdefault(preset, {})[index] = periods
+                    saved = (
+                        raw_intents.get(preset, {})
+                        if isinstance(raw_intents, dict)
+                        else {}
+                    )
+                    value = saved.get(str(index)) if isinstance(saved, dict) else None
+                    intent = _intent_from_json(value, preset)
+                    self._intents[preset, index] = intent
         self._update_issue()
 
     def pending_batches(self) -> list[ScheduleBatch]:
@@ -129,13 +203,12 @@ class ScheduleKeeper:
         return list(batches.values())
 
     def note_read(self, preset: str, week: list[Day | None]) -> None:
-        """Seed the backup from a complete read: only days it does not know yet.
-
-        Days saved through Home Assistant are never replaced by a read, so a
-        reset heater cannot overwrite them. A partial read seeds nothing: its
-        missing days could later be filled from a reset heater, mixing weeks.
-        """
-        if any(periods is None for periods in week):
+        """Seed unknown backup days only from a complete, correctly sized week."""
+        if (
+            preset not in SCHEDULE_PROGRAMMES
+            or len(week) != SCHEDULE_DAYS
+            or any(periods is None for periods in week)
+        ):
             return
         backup = self.backup.setdefault(preset, [None] * SCHEDULE_DAYS)
         filled = False

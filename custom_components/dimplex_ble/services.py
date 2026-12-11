@@ -143,6 +143,11 @@ def async_setup_services(hass: HomeAssistant) -> None:
                     "heater": _week_json(coordinator.timers.weeks[preset])
                     if preset in coordinator.timers.weeks
                     else None,
+                    "stale_days": [
+                        DAYS[day]
+                        for programme, day in sorted(coordinator.timers._stale)
+                        if programme == SCHEDULE_PROGRAMMES[preset]
+                    ],
                     "pending": {
                         DAYS[day]: day_to_json(periods)
                         for day, periods in sorted(

@@ -946,10 +946,62 @@ async def test_a_failed_schedule_read_returns_no_schedules(
 
     monkeypatch.setattr(link_module, "_read_schedules", failing_schedules)
 
-    snapshot, _, schedules = await make_link(hass).async_snapshot(programmes=(1,))
+    snapshot, _, schedules = await make_link(hass).async_snapshot(programmes=((1, 0),))
 
     assert snapshot.model == "QRAD100E"
-    assert schedules == {}
+    assert schedules == link_module.SchedulePoll({}, True)
+
+
+async def test_connected_schedule_day_failure_preserves_and_continues(
+    hass, fake_bt, monkeypatch
+) -> None:
+    proxy = fake_bt.add()
+    proxy.services.add((0, 0x1002))
+    proxy.values[(0, 0x1002)] = bytes(31)
+    proxy.schedule = {(1, day): bytes((0, 1, day)) + bytes(28) for day in (0, 2)}
+    original = link_module._read_schedule_day
+    reads = []
+
+    async def read_day(client, programme, day):
+        reads.append((programme, day))
+        if day == 1:
+            raise gatt_failure(0x0E)
+        return await original(client, programme, day)
+
+    monkeypatch.setattr(link_module, "_read_schedule_day", read_day)
+    snapshot, _, schedules = await make_link(hass).async_snapshot(
+        programmes=((1, 0), (1, 1), (1, 2))
+    )
+
+    assert snapshot.model == "QRAD100E"
+    assert reads == [(1, 0), (1, 1), (1, 2)]
+    assert schedules.supported
+    assert schedules.schedules[1][0] == ()
+    assert schedules.schedules[1][1] is None
+    assert schedules.schedules[1][2] == ()
+
+
+async def test_disconnected_schedule_day_failure_stops_later_selectors(
+    hass, fake_bt, monkeypatch
+) -> None:
+    fake_bt.add().services.add((0, 0x1002))
+    link = make_link(hass)
+    original = link_module._read_schedule_day
+    reads = []
+
+    async def read_day(client, programme, day):
+        reads.append((programme, day))
+        if day == 1:
+            client.link_lost()
+            raise gatt_failure(0x0E)
+        return await original(client, programme, day)
+
+    monkeypatch.setattr(link_module, "_read_schedule_day", read_day)
+    with pytest.raises(HeaterUnavailableError):
+        await link.async_snapshot(programmes=((1, 0), (1, 1), (1, 2)))
+
+    assert reads == [(1, 0), (1, 1)]
+    assert not link.connected
 
 
 def force_disconnects(proxy: FakeProxy) -> list[tuple[str, dict[str, str]]]:
@@ -974,9 +1026,7 @@ async def test_a_failed_connect_force_disconnects_the_heater_on_the_proxy(
     assert proxy.events.index(force) > proxy.events.index(first_connect(proxy))
 
 
-async def test_a_missing_advertisement_does_not_force_disconnect(
-    hass, fake_bt
-) -> None:
+async def test_a_missing_advertisement_does_not_force_disconnect(hass, fake_bt) -> None:
     proxy = fake_bt.add(FakeProxy(force_disconnect=True))
     proxy.sees_heater = False
 

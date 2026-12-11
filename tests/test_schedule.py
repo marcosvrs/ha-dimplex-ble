@@ -181,10 +181,21 @@ async def test_the_first_poll_reads_all_programmes(hass, fake_bt, freezer) -> No
     )
 
 
-async def test_a_heater_without_schedules_reads_as_unknown_days(hass, fake_bt) -> None:
-    fake_bt.add()
+async def test_a_heater_without_schedules_stays_unknown_without_repeated_selectors(
+    hass, fake_bt
+) -> None:
+    proxy = fake_bt.add()
     coordinator = await setup(hass, make_entry(hass))
-    assert coordinator.timers.weeks["user_timer"] == [None] * 7
+    timers = coordinator.timers
+    assert timers.weeks.get("user_timer") is None
+    assert timers.records_due() == ()
+
+    await coordinator.async_refresh()
+    assert not schedule_writes(proxy)
+
+    timers.async_mark_due()
+    await coordinator.async_refresh()
+    assert not schedule_writes(proxy)
 
 
 async def test_a_failed_schedule_read_keeps_the_last_schedules(hass, fake_bt) -> None:
@@ -205,6 +216,144 @@ async def test_a_failed_schedule_read_keeps_the_last_schedules(hass, fake_bt) ->
     proxy.events.clear()
     await coordinator.async_refresh()
     assert len(schedule_writes(proxy)) == 21
+
+
+async def test_partial_schedule_poll_retains_known_day_and_retries_only_missing(
+    hass, fake_bt, freezer
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    before = timers.weeks["user_timer"]
+    before_read_at = timers.read_at
+
+    wrong_once = True
+
+    def wrong_day(address, payload):
+        nonlocal wrong_once
+        if address == (0, 0x1002) and payload[:3] == b"\x00\x03\x02" and wrong_once:
+            wrong_once = False
+            proxy.values[(0, 0x1002)] = record(3, 1, HOME)
+
+    proxy.on_write = wrong_day
+    await hass.async_block_till_done(wait_background_tasks=True)
+    timers.async_mark_due()
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    assert timers.weeks["user_timer"] == before
+    assert timers.read_at == before_read_at
+    assert timers._stale == {(3, 2)}
+    assert len(schedule_writes(proxy)) == 21
+
+    proxy.on_write = None
+    proxy.events.clear()
+    freezer.tick(timedelta(minutes=1))
+    await coordinator.async_refresh()
+
+    assert timers.weeks["user_timer"][2] == before[2]
+    assert timers.read_at > before_read_at
+    assert timers._stale == set()
+    assert len(schedule_writes(proxy)) == 1
+
+
+async def test_save_restarts_a_partial_schedule_refresh(hass, fake_bt, freezer) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    timers = coordinator.timers
+    before_read_at = timers.read_at
+
+    wrong_once = True
+
+    def wrong_day(address, payload):
+        nonlocal wrong_once
+        if address == (0, 0x1002) and payload[:3] == b"\x00\x03\x02" and wrong_once:
+            wrong_once = False
+            proxy.values[(0, 0x1002)] = record(3, 1, HOME)
+
+    proxy.on_write = wrong_day
+    timers.async_mark_due()
+    await coordinator.async_refresh()
+    assert timers._stale == {(3, 2)}
+    assert timers.read_at == before_read_at
+
+    proxy.on_write = None
+    await timers.async_save("user_timer", {0: SAVED})
+    assert timers.read_at == before_read_at
+    assert timers._stale == {
+        (programme, day) for programme in (1, 2, 3) for day in range(7)
+    }
+
+    proxy.events.clear()
+    freezer.tick(timedelta(minutes=1))
+    await coordinator.async_refresh()
+
+    selectors = [payload for payload in schedule_writes(proxy) if payload[0] == 0]
+    assert len(selectors) == 21
+    assert len(set(selectors)) == 21
+    assert timers.read_at > before_read_at
+    assert timers._stale == set()
+    assert timers.keeper.backup["user_timer"][0] == SAVED
+
+
+async def test_mismatched_save_restarts_a_partial_schedule_refresh(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+
+    def wrong_day(address, payload):
+        if address == (0, 0x1002) and payload[:3] == b"\x00\x03\x02":
+            proxy.values[(0, 0x1002)] = record(3, 1, HOME)
+
+    proxy.on_write = wrong_day
+    timers.async_mark_due()
+    await coordinator.async_refresh()
+    assert timers._stale == {(3, 2)}
+
+    def mismatch_second_day(address, payload):
+        if address == (0, 0x1002) and payload[:3] == b"\x00\x03\x01":
+            proxy.values[(0, 0x1002)] = record(3, 1, HOME)
+
+    proxy.on_write = mismatch_second_day
+    with pytest.raises(HomeAssistantError):
+        await timers.async_save("user_timer", {0: SAVED, 1: SAVED})
+
+    assert timers._stale == {
+        (programme, day) for programme in (1, 2, 3) for day in range(7)
+    }
+    assert timers.keeper.backup["user_timer"][0] == SAVED
+
+
+async def test_an_inflight_schedule_refresh_cannot_overwrite_a_completed_save(
+    hass, fake_bt, monkeypatch
+) -> None:
+    with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    before = timers.weeks["user_timer"][0]
+    original_snapshot = coordinator.link.async_snapshot
+    read_finished = asyncio.Event()
+    release_poll = asyncio.Event()
+
+    async def delayed_snapshot(*args, **kwargs):
+        result = await original_snapshot(*args, **kwargs)
+        read_finished.set()
+        await release_poll.wait()
+        return result
+
+    monkeypatch.setattr(coordinator.link, "async_snapshot", delayed_snapshot)
+    timers.async_mark_due()
+    poll = asyncio.create_task(coordinator.async_refresh())
+    await read_finished.wait()
+
+    await timers.async_save("user_timer", {0: ()})
+    release_poll.set()
+    await poll
+
+    assert before
+    assert timers.weeks["user_timer"][0] == ()
 
 
 async def test_per_poll_reads_schedules_inside_the_poll_connection(
@@ -844,7 +993,12 @@ async def test_get_schedule_before_any_read(hass, fake_bt) -> None:
         blocking=True,
         return_response=True,
     )
-    assert result["user_timer"] == {"heater": None, "pending": {}, "backup": None}
+    assert result["user_timer"] == {
+        "heater": None,
+        "pending": {},
+        "backup": None,
+        "stale_days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+    }
 
 
 @pytest.mark.parametrize("temperature", [21.9, "21.5", True, "warm"])
@@ -1214,6 +1368,9 @@ async def test_cancellation_keeps_confirmed_days_without_queuing_unsent_days(
     assert coordinator.timers.keeper.backup["user_timer"][0] == SAVED
     assert coordinator.timers.keeper.pending == {"user_timer": {1: SAVED}}
     assert proxy.schedule[(3, 2)] == before_wed
+    assert coordinator.timers._stale == {
+        (programme, day) for programme in (1, 2, 3) for day in range(7)
+    }
 
     proxy.on_write = None
     new_wed = record(3, 2, "061e091e1600" + USER[12:])

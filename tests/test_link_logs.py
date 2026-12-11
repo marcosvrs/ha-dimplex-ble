@@ -169,7 +169,7 @@ async def test_failed_slow_reads_log_what_failed(
 
     monkeypatch.setattr(link_module, "_read_schedules", failing_schedules)
 
-    await make_link(hass).async_snapshot(((2, 0x0005),), (1,))
+    await make_link(hass).async_snapshot(((2, 0x0005),), ((1, 0),))
 
     failures = [m for m in link_log() if "read failed" in m]
     assert [m.split(" att=")[0] for m in failures] == [

@@ -348,7 +348,7 @@
     },
     "get_schedule": {
       "name": "Get schedule",
-      "description": "Returns each timer programme as the heater held it at the last read (read_at), the changes still waiting for the heater, and Home Assistant's backup copy.",
+      "description": "Returns the last known days and identifies stale days, with changes still waiting for the heater and Home Assistant's backup copy. Read time is the last completed schedule refresh.",
       "fields": {
         "device_id": {
           "name": "Heater",
