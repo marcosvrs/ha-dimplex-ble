@@ -363,6 +363,71 @@ async def test_an_inflight_schedule_refresh_cannot_overwrite_a_completed_save(
     assert timers.weeks["user_timer"][0] == ()
 
 
+async def test_close_rejects_a_schedule_observation_already_in_flight(hass, fake_bt):
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    before = timers.weeks
+    proxy.schedule[(3, 0)] = record(3, 0, "080015001600" + HOME[12:])
+    timers.async_mark_due()
+    requested = timers.records_due()
+    generation = timers.generation
+    _, _, observed = await coordinator.link.async_snapshot(programmes=requested)
+
+    await timers.async_close()
+    timers.async_poll_read(observed, requested, generation)
+
+    assert timers.weeks == before
+
+
+async def test_refresh_notifies_calendars_only_for_changed_days(
+    hass, fake_bt, monkeypatch
+):
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    notifications = []
+    monkeypatch.setattr(timers, "_notify", lambda: notifications.append(None))
+
+    timers.async_mark_due()
+    await coordinator.async_refresh()
+    assert not notifications
+
+    proxy.schedule[(3, 0)] = record(3, 0, "080015001600" + HOME[12:])
+    timers.async_mark_due()
+    await coordinator.async_refresh()
+    assert len(notifications) == 1
+
+
+async def test_verified_save_after_full_refresh_does_not_repeat_schedule_io(
+    hass, fake_bt
+):
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    await coordinator.timers.async_save("user_timer", {0: SAVED})
+    proxy.events.clear()
+
+    await coordinator.async_refresh()
+    assert schedule_writes(proxy) == []
+
+
+async def test_restore_preflight_refusal_preserves_sparse_retry(hass, fake_bt):
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    proxy.schedule[(3, 2)] = bytes(31)
+    timers.async_mark_due()
+    await coordinator.async_refresh()
+    assert timers.records_due() == ((3, 2),)
+    proxy.events.clear()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await timers.async_restore("user_timer")
+    assert err.value.translation_key == "schedule_day_unreadable"
+    assert all(payload[0] == 0 for payload in schedule_writes(proxy))
+    assert timers.records_due() == ((3, 2),)
+
+
 async def test_per_poll_reads_schedules_inside_the_poll_connection(
     hass, fake_bt
 ) -> None:

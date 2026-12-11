@@ -216,10 +216,19 @@ async def test_a_read_that_adds_nothing_is_not_saved(hass, hass_storage) -> None
     assert await saved(hass, hass_storage) is None
 
 
-async def test_a_partial_read_seeds_nothing(hass, hass_storage) -> None:
+@pytest.mark.parametrize(
+    ("preset", "week"),
+    [
+        ("user_timer", [*WEEK[:6], None]),
+        ("user_timer", WEEK[:6]),
+        ("unknown", WEEK),
+    ],
+)
+async def test_an_invalid_or_partial_read_seeds_nothing(
+    hass, hass_storage, preset, week
+) -> None:
     kept = keeper(hass)
-
-    kept.note_read("user_timer", [*WEEK[:6], None])
+    kept.note_read(preset, week)
 
     assert kept.backup == {}
     assert await saved(hass, hass_storage) is None

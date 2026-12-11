@@ -21,10 +21,13 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_heater__mutmut_9",
         "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_32",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_apply_settings__mutmut_1",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_16",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_21",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_20",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_reconcile__mutmut_2",
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁ__init____mutmut_14",
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁasync_flush__mutmut_2",
+        "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁnote_read__mutmut_13",
         "custom_components.dimplex_ble.firmware.xǁDimplexAccountǁ__init____mutmut_5",
         "custom_components.dimplex_ble.link.x__await_to_end__mutmut_1",
         "custom_components.dimplex_ble.link.x__together__mutmut_1",
@@ -40,7 +43,12 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_36",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_new_mode_targets_epoch__mutmut_2",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_new_mode_targets_epoch__mutmut_3",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_save__mutmut_7",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_restart_cycle__mutmut_6",
         # An initial value every path overwrites before reading it.
+        # A first accepted poll sets stale days before the entry becomes usable.
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_8",
+        # Initial link state is replaced before the first use.
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_24",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_12",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_13",

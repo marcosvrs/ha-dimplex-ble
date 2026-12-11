@@ -43,6 +43,11 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+_SCHEDULE_RECORDS = tuple(
+    (programme, day)
+    for programme in SCHEDULE_PROGRAMMES.values()
+    for day in range(SCHEDULE_DAYS)
+)
 
 
 class TimerProgrammes:
@@ -65,16 +70,10 @@ class TimerProgrammes:
         # Timer programme -> 7 days (Monday first); None means unread.
         self.weeks: dict[str, WeekSchedule] = {}
         self.read_at: datetime | None = None
-        self._due = True
         self._stale: set[tuple[int, int]] = set()
         self.keeper = ScheduleKeeper(hass, entry.entry_id, entry.title)
         self._applying_pending = False
-        self._pending_pairs: set[tuple[int, int]] | None = None
-        self._cycle_remaining = {
-            (programme, day)
-            for programme in SCHEDULE_PROGRAMMES.values()
-            for day in range(SCHEDULE_DAYS)
-        }
+        self._cycle_remaining = _SCHEDULE_RECORDS
         self._generation = 0
         self._closing = False
         # Saves and the flush of waiting changes never interleave, so a newer
@@ -94,16 +93,7 @@ class TimerProgrammes:
 
     def records_due(self) -> tuple[tuple[int, int], ...]:
         """Return transient misses each poll, or all days on a full refresh."""
-        if not self._due and not self._pending_pairs:
-            return ()
-        pairs = self._pending_pairs
-        if self._due or not pairs:
-            pairs = self._cycle_remaining
-        order = {
-            programme: index
-            for index, programme in enumerate(SCHEDULE_PROGRAMMES.values())
-        }
-        return tuple(sorted(pairs, key=lambda pair: (order[pair[0]], pair[1])))
+        return self._cycle_remaining
 
     def async_poll_read(
         self,
@@ -121,10 +111,9 @@ class TimerProgrammes:
         pairs = set(requested)
         if not pairs:
             return
-        self._due = False
         if not poll.supported:
-            self._pending_pairs = None
-            self._stale = self._cycle_remaining.copy()
+            self._stale = set(self._cycle_remaining)
+            self._cycle_remaining = ()
             return
         obtained = {
             (programme, day)
@@ -132,9 +121,10 @@ class TimerProgrammes:
             for day, periods in enumerate(week)
             if periods is not None
         } & pairs
-        self._cycle_remaining -= obtained
-        self._pending_pairs = self._cycle_remaining.copy()
-        self._stale = self._cycle_remaining.copy()
+        self._cycle_remaining = tuple(
+            pair for pair in self._cycle_remaining if pair not in obtained
+        )
+        self._stale = set(self._cycle_remaining)
         if not self._cycle_remaining:
             self.read_at = dt_util.utcnow()
         self._apply(poll.schedules, obtained)
@@ -199,7 +189,9 @@ class TimerProgrammes:
             )
 
     async def _async_save(self, batch: ScheduleBatch) -> bool:
-        refresh_was_partial = bool(self._cycle_remaining) and not self._due
+        refresh_was_partial = bool(self._cycle_remaining) and (
+            self._cycle_remaining != _SCHEDULE_RECORDS
+        )
         self._generation += 1
         writes: ScheduleWrites = {}
         try:
@@ -243,7 +235,7 @@ class TimerProgrammes:
             unavailable = isinstance(err.__cause__, HeaterUnavailableError)
             refused = self._reconcile(batch, writes, observed, queue_unsent=unavailable)
             if not isinstance(err.__cause__, ScheduleCheckError) or (
-                observed and refresh_was_partial
+                refresh_was_partial and any(observed.values())
             ):
                 self._restart_cycle()
             if not unavailable:
@@ -252,7 +244,7 @@ class TimerProgrammes:
                 return False
         else:
             failed = self._reconcile(batch, writes, observed)
-            if observed and refresh_was_partial:
+            if refresh_was_partial and any(observed.values()):
                 self._restart_cycle()
             if not failed:
                 return True
@@ -308,14 +300,8 @@ class TimerProgrammes:
 
     def _restart_cycle(self) -> None:
         """Invalidate the refresh after a save changed or may have changed a day."""
-        self._cycle_remaining = {
-            (programme, day)
-            for programme in SCHEDULE_PROGRAMMES.values()
-            for day in range(SCHEDULE_DAYS)
-        }
-        self._pending_pairs = None
-        self._stale = self._cycle_remaining.copy()
-        self._due = True
+        self._cycle_remaining = _SCHEDULE_RECORDS
+        self._stale = set(_SCHEDULE_RECORDS)
         self._generation += 1
 
     async def async_restore(self, preset: str | None = None) -> None:
@@ -363,14 +349,8 @@ class TimerProgrammes:
         set_schedule action.
         """
         del now
-        self._pending_pairs = None
-        self._cycle_remaining = {
-            (programme, day)
-            for programme in SCHEDULE_PROGRAMMES.values()
-            for day in range(SCHEDULE_DAYS)
-        }
+        self._cycle_remaining = _SCHEDULE_RECORDS
         self._generation += 1
-        self._due = True
 
     def _apply(
         self,

@@ -68,7 +68,7 @@ def _day_from_json(raw: object, *, writable: bool = False) -> Day:
             not isinstance(start_raw, str)
             or not isinstance(end_raw, str)
             or type(temperature) not in (int, float)
-            or not 0 < temperature <= (255 if writable else 255.9)
+            or not 0 < temperature <= 255.9
         ):
             raise ValueError
         start = time.fromisoformat(start_raw)
