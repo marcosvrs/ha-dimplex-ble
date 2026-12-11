@@ -16,6 +16,7 @@ precision = 2
 
 [tool.mutmut]
 source_paths = ["custom_components/dimplex_ble"]
+also_copy = ["scripts"]
 pytest_add_cli_args_test_selection = ["tests"]
 cache_invalidation_files = ["tests/*.py"]
 use_setproctitle = false
