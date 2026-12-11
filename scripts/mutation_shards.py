@@ -28,6 +28,7 @@ SHARDS: tuple[tuple[str, ...], ...] = (
             "select",
             "number",
             "datetime",
+            "llm",
         )
     ),
     (

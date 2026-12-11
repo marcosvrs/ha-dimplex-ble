@@ -1995,3 +1995,270 @@ async def test_calendar_periods_touching_the_window_are_outside_it(
 
     assert before == after == []
     assert [e.summary for e in inside] == ["21 °C until 09:00"]
+
+
+async def test_assist_edit_writes_and_backs_up_only_the_requested_day(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None
+    await timers.async_edit_day(
+        "user_timer", 0, expected, SAVED, authorize=lambda: None
+    )
+
+    writes = [payload for payload in schedule_writes(proxy) if payload[0] == 1]
+    assert writes == [encode_schedule_day(3, 0, SAVED)]
+    assert timers.weeks["user_timer"][0] == SAVED
+    assert timers.keeper.backup["user_timer"][0] == SAVED
+    assert timers.keeper.pending == {}
+    # An explicit repeat still writes the heater, even with identical contents.
+    await timers.async_edit_day("user_timer", 0, SAVED, SAVED, authorize=lambda: None)
+    assert [payload for payload in schedule_writes(proxy) if payload[0] == 1] == [
+        encode_schedule_day(3, 0, SAVED),
+        encode_schedule_day(3, 0, SAVED),
+    ]
+
+
+async def test_assist_edit_refuses_a_live_schedule_override(hass, fake_bt) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None
+    proxy.schedule[(3, 0)] = record(3, 0, "061e091e1600" + USER[12:])
+
+    with pytest.raises(HomeAssistantError) as err:
+        await timers.async_edit_day(
+            "user_timer", 0, expected, SAVED, authorize=lambda: None
+        )
+
+    assert err.value.translation_key == "assist_schedule_changed"
+    assert not [payload for payload in schedule_writes(proxy) if payload[0] == 1]
+    assert timers.keeper.pending == {}
+
+
+async def test_assist_edit_rechecks_authorization_at_the_wire_write(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    calls = 0
+
+    def authorize() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="assist_not_authorized"
+            )
+
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None
+    with pytest.raises(HomeAssistantError) as err:
+        await timers.async_edit_day(
+            "user_timer", 0, expected, SAVED, authorize=authorize
+        )
+
+    assert err.value.translation_key == "assist_not_authorized"
+    assert calls == 2
+    assert not [payload for payload in schedule_writes(proxy) if payload[0] == 1]
+    assert timers.keeper.pending == {}
+
+
+async def test_assist_edit_never_retries_an_ambiguous_write(hass, fake_bt) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None
+    fail_saving(proxy, day=0)
+
+    with pytest.raises(HomeAssistantError) as err:
+        await timers.async_edit_day(
+            "user_timer", 0, expected, SAVED, authorize=lambda: None
+        )
+
+    assert err.value.translation_key == "assist_schedule_unconfirmed"
+    assert err.value.translation_domain == DOMAIN
+    assert timers.keeper.pending == {}
+    assert timers.observed_day("user_timer", 0) is None
+    assert timers.observed_day("user_timer", 1) is not None
+    proxy.on_write = None
+    await coordinator.async_refresh()
+    assert timers.observed_day("user_timer", 0) == SAVED
+    assert [payload for payload in schedule_writes(proxy) if payload[0] == 1] == [
+        encode_schedule_day(3, 0, SAVED)
+    ]
+
+
+async def test_assist_edit_does_not_replace_a_queued_admin_edit(hass, fake_bt) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None
+    timers.keeper.queue("user_timer", {0: SAVED})
+
+    with pytest.raises(HomeAssistantError) as err:
+        await timers.async_edit_day(
+            "user_timer", 0, expected, (), authorize=lambda: None
+        )
+
+    assert err.value.translation_key == "assist_schedule_pending"
+    assert err.value.translation_domain == DOMAIN
+    assert timers.keeper.pending["user_timer"][0] == SAVED
+    assert not [payload for payload in schedule_writes(proxy) if payload[0] == 1]
+
+
+async def test_assist_edit_reports_a_refused_save_but_keeps_readable_day(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None
+    proxy.saves_schedules = False
+
+    with pytest.raises(HomeAssistantError) as err:
+        await timers.async_edit_day(
+            "user_timer", 0, expected, SAVED, authorize=lambda: None
+        )
+
+    assert err.value.translation_key == "assist_schedule_unconfirmed"
+    assert err.value.translation_domain == DOMAIN
+    assert timers.observed_day("user_timer", 0) == expected
+    assert timers.keeper.backup["user_timer"][0] == expected
+    assert not timers.keeper.pending
+
+
+async def test_assist_edit_checks_cached_revision_again_after_another_save(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None
+    await timers.async_edit_day(
+        "user_timer", 0, expected, SAVED, authorize=lambda: None
+    )
+
+    with pytest.raises(HomeAssistantError) as changed:
+        await timers.async_edit_day(
+            "user_timer", 0, expected, (), authorize=lambda: None
+        )
+    assert changed.value.translation_key == "assist_schedule_changed"
+    assert changed.value.translation_domain == DOMAIN
+
+    timers.async_mark_due()
+    with pytest.raises(HomeAssistantError) as unknown:
+        await timers.async_edit_day("user_timer", 0, SAVED, (), authorize=lambda: None)
+    assert unknown.value.translation_key == "assist_schedule_unknown"
+    assert unknown.value.translation_domain == DOMAIN
+    assert [payload for payload in schedule_writes(proxy) if payload[0] == 1] == [
+        encode_schedule_day(3, 0, SAVED)
+    ]
+
+
+async def test_assist_edit_refuses_to_round_an_untouched_fractional_period(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    # The canonical read format retains fractional temperatures.
+    proxy.schedule[3, 0] = record(3, 0, "061e091e1505" + USER[12:])
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None and expected[0].temperature_c == 21.5
+
+    with pytest.raises(HomeAssistantError) as err:
+        await timers.async_edit_day(
+            "user_timer", 0, expected, expected[:3], authorize=lambda: None
+        )
+    assert err.value.translation_key == "invalid_schedule"
+    assert err.value.translation_domain == DOMAIN
+    assert err.value.translation_placeholders == {
+        "reason": "Invalid period temperature"
+    }
+    assert not [payload for payload in schedule_writes(proxy) if payload[0] == 1]
+
+    await timers.async_edit_day(
+        "user_timer", 0, expected, expected[1:], authorize=lambda: None
+    )
+    assert timers.observed_day("user_timer", 0) == expected[1:]
+    assert [payload for payload in schedule_writes(proxy) if payload[0] == 1] == [
+        encode_schedule_day(3, 0, expected[1:])
+    ]
+
+
+async def test_assist_edit_offline_does_not_queue_later_write(hass, fake_bt) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    del proxy.schedule[3, 1]
+    timers.async_mark_due()
+    await coordinator.async_refresh()
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None
+    proxy.connect_error = BleakError("link lost before preflight")
+
+    with pytest.raises(HomeAssistantError):
+        await timers.async_edit_day(
+            "user_timer", 0, expected, SAVED, authorize=lambda: None
+        )
+    assert not timers.keeper.pending
+    assert timers.observed_day("user_timer", 0) is None
+
+    proxy.connect_error = None
+    proxy.schedule[3, 1] = record(3, 1, "061e091e1600" + USER[12:])
+    await coordinator.async_refresh()
+    assert timers.observed_day("user_timer", 0) == expected
+    assert not [payload for payload in schedule_writes(proxy) if payload[0] == 1]
+    tuesday = timers.observed_day("user_timer", 1)
+    assert tuesday is not None and tuesday[0].temperature_c == 22
+
+
+async def test_an_old_timer_poll_cannot_undo_a_confirmed_assist_edit(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+
+    timers.async_mark_due()
+    requested, generation = timers.records_due(), timers.generation
+    _, _, old_poll = await coordinator.link.async_snapshot(programmes=requested)
+    timers.async_mark_due()
+    await coordinator.async_refresh()
+    expected = timers.observed_day("user_timer", 0)
+    assert expected is not None
+
+    await timers.async_edit_day(
+        "user_timer", 0, expected, SAVED, authorize=lambda: None
+    )
+    timers.async_poll_read(old_poll, requested, generation)
+    assert timers.observed_day("user_timer", 0) == SAVED
+    assert all(
+        payload[0] != 1 or payload[:3] == b"\x01\x03\x00"
+        for payload in schedule_writes(proxy)
+    )
+
+
+async def test_observed_days_distinguish_empty_missing_and_out_of_week(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    proxy.schedule[3, 0] = record(3, 0, "000000000000" * 4)
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+
+    assert timers.observed_day("user_timer", 0) == ()
+    assert timers.observed_day("user_timer", -1) is None
+    assert timers.observed_day("user_timer", 7) is None
+    assert timers.observed_day("unknown_programme", 0) is None

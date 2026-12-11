@@ -16,6 +16,7 @@ Each heater connects through an ESPHome Bluetooth proxy. From Home Assistant you
 - [How often it updates](#how-often-it-updates)
 - [Examples](#examples)
 - [Known limitations](#known-limitations)
+- [Assist Device control](docs/user/assist.md)
 - [Troubleshooting](#troubleshooting)
 - [Remove the integration](#remove-the-integration)
 
@@ -77,6 +78,10 @@ To add it, go to **Settings** > **Devices & services** > **Dimplex BLE**, select
 If Dimplex stops accepting the sign-in, Home Assistant asks you to sign in again.
 
 ## Entities
+
+### Assist Device control
+
+Home Assistant 2026.12 Assist Device control can expose selected entities and a narrow set of heater tools. Exposure and schedule/settings opt-in are configured per heater; schedule/settings opt-in is separate and defaults off. See the [Assist guide](docs/user/assist.md) for all 24 entity suffixes, supported controls, and safeguards for one-day timer edits. The normal Home Assistant UI, administrative actions and scheduled retries remain available.
 
 Each heater becomes one device. Only the thermostat shows on dashboards by default. The other entities are on the device page.
 

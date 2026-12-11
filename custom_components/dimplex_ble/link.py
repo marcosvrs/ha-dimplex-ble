@@ -344,7 +344,8 @@ class ScheduleWrite:
 
     periods: tuple[SchedulePeriod, ...]
     payload: bytes
-    unconfirmed: UnconfirmedSchedule | None
+    unconfirmed: UnconfirmedSchedule | None = None
+    expected: tuple[SchedulePeriod, ...] | None = None
 
 
 async def _read_schedule_day(
@@ -615,11 +616,13 @@ class HeaterLink:
                 observed = readback.setdefault(programme, {})
                 for day, write in days.items():
                     prior = write.unconfirmed
-                    if restore or prior is not None:
+                    if write.expected is not None or restore or prior is not None:
                         periods = await _read_schedule_day(client, programme, day)
                         if periods is None:
                             blocked = blocked or "schedule_day_unreadable"
                             continue
+                        if write.expected is not None and periods != write.expected:
+                            raise ScheduleCheckError("assist_schedule_changed")
                         if prior is not None:
                             if periods == write.periods:
                                 observed[day] = periods

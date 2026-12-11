@@ -19,7 +19,10 @@ def main() -> int:
     total = 0
     for path, file_report in report.get("files", {}).items():
         for name, function_report in file_report.get("functions", {}).items():
-            if name == "(no function)":
+            if name == "(no function)" or (
+                function_report["summary"]["num_statements"] == 0
+                and not function_report["excluded_lines"]
+            ):
                 continue
             total += 1
             if not function_report.get("executed_lines"):

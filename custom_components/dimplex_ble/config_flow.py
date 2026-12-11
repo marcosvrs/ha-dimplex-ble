@@ -40,6 +40,8 @@ from homeassistant.helpers.selector import (
 from . import cloud, responder
 from .const import (
     CONF_ADDRESS,
+    CONF_ASSIST_SCHEDULE_WRITES,
+    CONF_ASSIST_SETTING_WRITES,
     CONF_BOOST_MINUTES,
     CONF_PASSKEY,
     CONF_PROXY_SOURCE,
@@ -256,15 +258,9 @@ class DimplexBleConfigFlow(ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> DimplexOptionsFlow:
-        """Return the shared settings flow of the Dimplex entry."""
+        """Return the options flow for a heater or for shared settings."""
         del config_entry
         return DimplexOptionsFlow()
-
-    @classmethod
-    @callback
-    def async_supports_options_flow(cls, config_entry: ConfigEntry) -> bool:
-        """Only the Dimplex entry has settings; heaters have none of their own."""
-        return is_settings_entry(config_entry)
 
     async def async_step_bluetooth(
         self, discovery_info: BluetoothServiceInfoBleak
@@ -870,6 +866,22 @@ def _settings_schema(values: Mapping[str, Any], *, sign_in: bool) -> probatio.Sc
     return probatio.Schema(schema)
 
 
+def _heater_options_schema(values: Mapping[str, Any]) -> probatio.Schema:
+    """Explicitly opt into per-heater Assist write capabilities."""
+    return probatio.Schema(
+        {
+            probatio.Required(
+                CONF_ASSIST_SCHEDULE_WRITES,
+                default=values.get(CONF_ASSIST_SCHEDULE_WRITES, False),
+            ): bool,
+            probatio.Required(
+                CONF_ASSIST_SETTING_WRITES,
+                default=values.get(CONF_ASSIST_SETTING_WRITES, False),
+            ): bool,
+        }
+    )
+
+
 def _shared_options(user_input: Mapping[str, Any]) -> dict[str, Any]:
     """The number selector returns a float; the heater takes whole minutes."""
     return {
@@ -897,13 +909,16 @@ async def _async_sign_in(
 
 
 class DimplexOptionsFlow(OptionsFlow):
-    """The Dimplex entry's shared settings; saving reloads every heater."""
+    """Configure either shared Dimplex settings or per-heater Assist controls."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show clock sync, Boost length and (until signed in) the sign-in."""
+        """Show the options belonging to this entry."""
         entry = self.config_entry
+        if not is_settings_entry(entry):
+            return await self.async_step_heater()
+
         signed_in = bool(entry.data.get(CONF_REFRESH_TOKEN))
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -922,4 +937,26 @@ class DimplexOptionsFlow(OptionsFlow):
             ),
             errors=errors,
             description_placeholders=_SIGNUP,
+        )
+
+    async def async_step_heater(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure Assist write exposure on this heater only."""
+        entry = self.config_entry
+        if user_input is not None:
+            return self.async_create_entry(
+                data={
+                    **entry.options,
+                    CONF_ASSIST_SCHEDULE_WRITES: bool(
+                        user_input[CONF_ASSIST_SCHEDULE_WRITES]
+                    ),
+                    CONF_ASSIST_SETTING_WRITES: bool(
+                        user_input[CONF_ASSIST_SETTING_WRITES]
+                    ),
+                }
+            )
+        return self.async_show_form(
+            step_id="heater",
+            data_schema=_heater_options_schema(entry.options),
         )
