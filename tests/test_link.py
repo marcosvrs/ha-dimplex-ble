@@ -859,7 +859,12 @@ async def test_a_failed_operation_names_itself(hass, fake_bt, monkeypatch) -> No
     with pytest.raises(
         HeaterUnavailableError, match=exact("GATT save schedule failed")
     ):
-        await link.async_save_schedule(1, {0: bytes(31)}, {})
+        await link.async_save_schedules(
+            {1: {0: link_module.ScheduleWrite((), bytes(31), None)}},
+            {},
+            restore=False,
+            ensure_writable=lambda: None,
+        )
 
 
 async def test_a_failed_services_listing_names_itself(hass, fake_bt) -> None:

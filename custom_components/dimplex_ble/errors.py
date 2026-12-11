@@ -63,6 +63,13 @@ class CharacteristicError(DimplexError):
     translation_key = "characteristic_unavailable"
 
 
+class ScheduleCheckError(DimplexError):
+    """A fresh heater read did not establish that a schedule write is safe."""
+
+    def __init__(self, translation_key: str) -> None:
+        self.translation_key = translation_key
+
+
 class BoostNotStartedError(DimplexError):
     """The countdown did not confirm that the heater started Boost."""
 
@@ -101,7 +108,13 @@ def to_homeassistant_error(
     error_type = (
         ServiceValidationError
         if isinstance(
-            err, (DimplexProtocolError, CharacteristicError, BoostNotStartedError)
+            err,
+            (
+                DimplexProtocolError,
+                CharacteristicError,
+                BoostNotStartedError,
+                ScheduleCheckError,
+            ),
         )
         else HomeAssistantError
     )

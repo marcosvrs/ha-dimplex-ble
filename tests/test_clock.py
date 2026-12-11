@@ -10,10 +10,12 @@ import pytest
 from bleak.exc import BleakError
 from conftest import ADDRESS, FakeProxy, add_settings
 from test_connection_mode import make_entry, setup
+from test_schedule import SAVED, with_schedules
 
 from custom_components.dimplex_ble import link as link_module
 from custom_components.dimplex_ble.const import (
     CONF_SYNC_CLOCK,
+    DOMAIN,
 )
 from custom_components.dimplex_ble.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -185,3 +187,42 @@ async def test_the_offset_ignores_the_seconds_of_local_time(
     coordinator = await setup(hass, make_entry(hass))
 
     assert coordinator.link.clock_offset_s == -60
+
+
+@pytest.mark.usefixtures("fixed_now")
+async def test_restoring_a_schedule_does_not_set_the_clock_but_an_edit_does(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(with_clock(fake_bt.add()))
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.events.clear()
+
+    await coordinator.timers.async_restore("user_timer")
+    assert not clock_events(proxy)
+
+    await coordinator.timers.async_save("user_timer", {0: SAVED})
+    assert [event[0] for event in clock_events(proxy)] == ["read", "write"]
+
+
+@pytest.mark.usefixtures("fixed_now")
+@pytest.mark.parametrize("intent", [None, ["edit", "false"]])
+async def test_an_ambiguous_legacy_schedule_does_not_set_the_clock_on_replay(
+    hass, fake_bt, hass_storage, intent
+) -> None:
+    proxy = with_schedules(with_clock(fake_bt.add()))
+    entry = make_entry(hass)
+    key = f"{DOMAIN}.{entry.entry_id}.schedules"
+    hass_storage[key] = {
+        "version": 1,
+        "key": key,
+        "data": {
+            "pending": {"user_timer": {"0": [["07:00", "09:00", 21]]}},
+            "pending_intents": {"user_timer": {"0": intent}},
+        },
+    }
+
+    await setup(hass, entry)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    # The initial poll checks the clock; the confirm-only replay must not.
+    assert [event[0] for event in clock_events(proxy)] == ["read", "write"]

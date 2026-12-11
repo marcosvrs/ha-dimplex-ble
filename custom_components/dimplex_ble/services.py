@@ -29,11 +29,20 @@ _DEVICE_SCHEMA = probatio.Schema({probatio.Required(_DEVICE_ID): cv.string})
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
+def _temperature(value: Any) -> float:
+    """Coerce decimal input without treating true/false as temperatures."""
+    if isinstance(value, bool):
+        raise ValueError
+    return float(value)
+
+
 _PERIOD_SCHEMA = probatio.Schema(
     {
         probatio.Required("start"): cv.time,
         probatio.Required("end"): cv.time,
-        probatio.Required("temperature"): probatio.Coerce(float),
+        probatio.Required("temperature"): probatio.Coerce(
+            _temperature, msg="Temperature must be a number in Celsius"
+        ),
     }
 )
 _SET_SCHEDULE_SCHEMA = probatio.Schema(
@@ -43,9 +52,8 @@ _SET_SCHEDULE_SCHEMA = probatio.Schema(
         probatio.Required("days"): probatio.All(
             cv.ensure_list, [probatio.In(DAYS)], probatio.Length(min=1)
         ),
-        # Required: leaving it out must not wipe the days; [] clears them.
+        # A list is required: [] clears a day; null or a missing key does not.
         probatio.Required("periods"): probatio.All(
-            cv.ensure_list,
             [_PERIOD_SCHEMA],
             probatio.Length(max=SCHEDULE_PERIODS),
         ),
@@ -112,11 +120,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def async_set_schedule(call: ServiceCall) -> None:
         """Save the same periods to the chosen days of one programme."""
         coordinator = _get_entry(call).runtime_data
-        # Whole degrees within the heater's range, as for the climate target.
         periods = tuple(
-            SchedulePeriod(
-                p["start"], p["end"], coordinator.check_setpoint(p["temperature"])
-            )
+            SchedulePeriod(p["start"], p["end"], p["temperature"])
             for p in call.data["periods"]
         )
         await coordinator.timers.async_save(

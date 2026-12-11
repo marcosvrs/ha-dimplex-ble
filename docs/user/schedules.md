@@ -35,13 +35,13 @@ Each period needs:
 - **start**, **end**: whole minutes, `HH:MM`; the end comes after the start
 - **temperature**: whole degrees within the heater's setpoint range (7 to 30 °C on the tested heaters)
 
-Periods on a day must not overlap; at most 4 per day. `periods: []` removes all heating periods from the chosen days.
+Periods on a day must not overlap; at most 4 per day. `periods: []` removes all heating periods from the chosen days. Omitting `periods` or passing `null` is rejected.
 
-Home Assistant writes one day at a time and reads it back. The action fails if the heater didn't keep a day. Days already written stay changed.
+Home Assistant checks the heater's current setpoint range before writing, then writes one day at a time and reads it back. The action fails if the heater didn't confirm a day. Days already written stay changed.
 
 ## When the heater can't be reached
 
-A change saved while the heater is unreachable isn't lost. The action succeeds, Home Assistant keeps the change across restarts and shows the repair **Heater: schedule change waiting**. It writes the change after the next successful update. Days written before the heater dropped the link apply at once; the other days keep their previous periods until then. `get_schedule` shows which days still wait. If the heater then refuses a waiting day, Home Assistant drops it and logs a warning.
+A change saved while the heater is unreachable isn't lost. Home Assistant keeps it across restarts and shows the repair **Heater: schedule change waiting**. After a successful update, it tries again. If a day might already have been written, Home Assistant reads it before retrying. It accepts a match without writing again, retries only if the day still matches the pre-write schedule, and leaves conflicting changes pending for you to resolve. A day the heater is confirmed to have refused is dropped. Use `get_schedule` to see which days still wait.
 
 ## Read a programme
 
@@ -58,3 +58,5 @@ Days are lists of `[start, end, temperature]` periods, so a script can copy one 
 `dimplex_ble.restore_schedule` writes the backup copy back to the heater, for one programme or every programme with a backup. Use it after a factory reset. The backup belongs to the heater's entry: deleting the entry deletes it, so a replacement heater starts without one. Copy the programmes from `get_schedule` before removing an entry.
 
 The backup starts from the first read that returns all 7 days of a programme and then follows only the changes saved through Home Assistant. A heater reset to its factory programmes therefore never overwrites it. A reset before that first complete read leaves no backup of the earlier programme. Only complete weeks are restored; when one requested programme has no complete backup, nothing is restored.
+
+Before any day is written, Home Assistant reads all the days being restored over the same connection. It will not restore over unreadable days or fractional temperatures, or write a backup temperature outside the heater's current range. A queued restore repeats these checks each time and stays pending if they fail. An explicit `set_schedule` can replace a pending change on the same day.

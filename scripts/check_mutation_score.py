@@ -21,9 +21,13 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_heater__mutmut_9",
         "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_32",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_17",
-        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁasync_poll_read__mutmut_2",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_19",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁasync_poll_read__mutmut_4",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_apply_settings__mutmut_1",
-        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_22",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_20",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_reconcile__mutmut_2",
+        "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁ__init____mutmut_14",
+        "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁasync_flush__mutmut_2",
         "custom_components.dimplex_ble.firmware.xǁDimplexAccountǁ__init____mutmut_5",
         "custom_components.dimplex_ble.link.x__await_to_end__mutmut_1",
         "custom_components.dimplex_ble.link.x__together__mutmut_1",
@@ -31,6 +35,10 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_22",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_release_responder__mutmut_1",
         "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁnote_read__mutmut_9",
+        # Replay has no work after its loop; return and break both exit the
+        # lock and execute the same finally block.
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_1",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_4",
         # A counter only ever compared for a change: its start value and its
         # step do not matter.
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_36",
@@ -58,11 +66,9 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.config_flow.xǁDimplexOptionsFlowǁasync_step_init__mutmut_27",
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_reauth__mutmut_8",
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_reauth__mutmut_11",
-        # A dropped argument equal to the API default (connectable=True, step=1,
-        # a Store version async_remove never reads).
+        # A dropped argument equal to the API default (connectable=True, step=1).
         "custom_components.dimplex_ble.config_flow.x__survey_proxies__mutmut_23",
         "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_26",
-        "custom_components.dimplex_ble.x_async_remove_entry__mutmut_17",
         # The pairing step runs only after _start_pairing set what the assert
         # checks; a repeat progress screen keeps the first screen's waiter.
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_pairing__mutmut_2",
@@ -107,9 +113,10 @@ EQUIVALENT_MUTANTS = frozenset(
         # None and False both skip the clock check during metadata or capture.
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_gatt_services__mutmut_2",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_capture_protocol__mutmut_7",
-        # Popping a day only after removing it, and a private hass.data key every
-        # read and write share.
-        "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁdrop__mutmut_13",
+        # A never-loaded entry builds a keeper solely to delete its Store
+        # and repair. Neither deletion reads the heater's display name.
+        "custom_components.dimplex_ble.x_async_remove_entry__mutmut_21",
+        # A private hass.data key every read and write share.
         "custom_components.dimplex_ble.responder.x_async_force_disconnect__mutmut_27",
     }
 )

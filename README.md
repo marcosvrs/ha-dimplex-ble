@@ -128,7 +128,7 @@ Every action targets one heater by `device_id`.
 | --- | --- | --- |
 | `dimplex_ble.set_schedule` | Replaces the heating periods of one programme on the days you choose. | `programme`: `user_timer`, `home_all_day` or `out_all_day`. `days`: any of `mon` to `sun`. `periods`: up to 4 per day, each with `start` and `end` (`HH:MM`) and `temperature` (°C). `[]` removes all periods. |
 | `dimplex_ble.get_schedule` | Returns the programmes as last read from the heater (`heater`), changes still waiting for the heater (`pending`), the backup copy (`backup`) and the time of the last read (`read_at`). | Optional `programme`. Default: all three. |
-| `dimplex_ble.restore_schedule` | Writes the backup copy back to the heater. Only complete weeks are restored: if any chosen programme lacks a complete backup, nothing is written. | Optional `programme`. Default: every programme with a backup. |
+| `dimplex_ble.restore_schedule` | Restores complete weeks only after checking the current heater schedule and its setpoint range. An unreadable day or a fractional temperature prevents the restore. | Optional `programme`. Default: every programme with a backup. |
 | `dimplex_ble.get_gatt_services` | Returns the heater's Bluetooth services and characteristics, for bug reports. | Only `device_id`. |
 
 `set_schedule` writes the same periods to every day you list. For days with different periods, call it once per group of days.
