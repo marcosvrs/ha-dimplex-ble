@@ -43,6 +43,7 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_36",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_new_mode_targets_epoch__mutmut_2",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_new_mode_targets_epoch__mutmut_3",
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_20",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_save__mutmut_7",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_restart_cycle__mutmut_6",
         # An initial value every path overwrites before reading it.

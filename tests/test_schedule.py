@@ -1205,6 +1205,8 @@ async def test_partial_home_all_day_read_does_not_seed_from_retry_after_reset(
     assert "out_all_day" in keeper.backup
     assert "home_all_day" not in keeper.backup
     assert timers._stale == {(2, 5)}
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    assert diagnostics["schedules"]["home_all_day"] == [1, 1, 1, 1, 1, None, 1]
     before = timers.weeks["home_all_day"]
 
     proxy.schedule = defaults()  # a heater reset before the missing-day retry
