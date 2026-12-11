@@ -175,6 +175,100 @@ class TimerProgrammes:
             self._require_open()
             await self._async_save(ScheduleBatch({preset: days}))
 
+    def observed_day(self, preset: str, day: int) -> Day | None:
+        """Return a known day only while its cached observation is fresh."""
+        week = self.weeks.get(preset)
+        if (
+            week is None
+            or not 0 <= day < SCHEDULE_DAYS
+            or (SCHEDULE_PROGRAMMES[preset], day) in self._stale
+        ):
+            return None
+        return week[day]
+
+    async def async_edit_day(
+        self,
+        preset: str,
+        day: int,
+        expected: Day,
+        periods: Day,
+        *,
+        authorize: Callable[[], None],
+    ) -> None:
+        """Replace one day only if its fresh heater value still matches expected."""
+        async with self._lock:
+            self._require_open()
+            authorize()
+            if day in self.keeper.pending.get(preset, {}):
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="assist_schedule_pending"
+                )
+            previous = self.observed_day(preset, day)
+            if previous is None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="assist_schedule_unknown"
+                )
+            if previous != expected:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="assist_schedule_changed"
+                )
+            programme = SCHEDULE_PROGRAMMES[preset]
+            try:
+                write = ScheduleWrite(
+                    tuple(sorted(periods, key=lambda p: p.start)),
+                    encode_schedule_day(programme, day, periods),
+                    expected=expected,
+                )
+            except DimplexProtocolError as err:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_schedule",
+                    translation_placeholders={"reason": str(err)},
+                ) from err
+            observed: ScheduleReadback = {}
+
+            def ensure_writable() -> None:
+                self._require_open()
+                authorize()
+
+            try:
+                await self._command(
+                    self.link.async_save_schedules(
+                        {programme: {day: write}},
+                        observed,
+                        restore=False,
+                        ensure_writable=ensure_writable,
+                    )
+                )
+            except HomeAssistantError as err:
+                if isinstance(
+                    observed.get(programme, {}).get(day), UnconfirmedSchedule
+                ):
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="assist_schedule_unconfirmed",
+                    ) from err
+                raise
+            finally:
+                readback = observed.get(programme, {})
+                actual = readback.get(day)
+                if actual == write.periods:
+                    self.keeper.note_saved(preset, day, write.periods)
+                self._store_days(preset, readback)
+                # Only this day can have changed. Discard overlapping poll results
+                # and re-read that day if we did not get a reply.
+                self._generation += 1
+                if not isinstance(actual, tuple):
+                    pair = (programme, day)
+                    self._stale.add(pair)
+                    if pair not in self._cycle_remaining:
+                        self._cycle_remaining += (pair,)
+            if actual != write.periods:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="assist_schedule_unconfirmed",
+                )
+
     @property
     def _writes_blocked(self) -> bool:
         return self._closing or self._entry.state in (
@@ -350,6 +444,7 @@ class TimerProgrammes:
         """
         del now
         self._cycle_remaining = _SCHEDULE_RECORDS
+        self._stale = set(_SCHEDULE_RECORDS)
         self._generation += 1
 
     def _apply(

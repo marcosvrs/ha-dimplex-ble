@@ -11,6 +11,9 @@ ADVERTISEMENT_SUFFIX = "<Dimplex>"
 CONF_ADDRESS = "address"
 CONF_PROXY_SOURCE = "proxy_source"
 CONF_PASSKEY = "passkey"
+CONF_ASSIST_SCHEDULE_WRITES = "assist_schedule_writes"
+CONF_ASSIST_SETTING_WRITES = "assist_setting_writes"
+
 # Option: set the heater clock to Home Assistant's time when it drifts, as the
 # ConfigR app does on every connection.
 CONF_SYNC_CLOCK = "sync_clock"

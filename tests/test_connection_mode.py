@@ -8,7 +8,7 @@ from datetime import timedelta
 
 import pytest
 from aioesphomeapi.api_pb2 import ExecuteServiceArgument, ExecuteServiceRequest
-from conftest import ADDRESS, PIN, PROXY
+from conftest import ADDRESS, PIN, PROXY, add_settings
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import (
@@ -18,6 +18,8 @@ from pytest_homeassistant.common import (
 
 from custom_components.dimplex_ble.const import (
     CONF_ADDRESS,
+    CONF_ASSIST_SCHEDULE_WRITES,
+    CONF_ASSIST_SETTING_WRITES,
     CONF_BOOST_MINUTES,
     CONF_PASSKEY,
     CONF_PROXY_SOURCE,
@@ -60,20 +62,51 @@ def kinds(events):
     return [e if isinstance(e, str) else e[0] for e in events]
 
 
+async def test_heater_assist_options_are_independent_and_default_off(
+    hass, fake_bt, caplog
+):
+    fake_bt.add()
+    shared = add_settings(hass)
+    entry = make_entry(hass, retained="keep")
+    await setup(hass, entry)
+    shared_form = await hass.config_entries.options.async_init(shared.entry_id)
+    assert shared_form["step_id"] == "init"
+    # Current HA fills this in when omitted, but that fallback is deprecated.
+    assert "calls async_show_form without passing a step_id" not in caplog.text
+    assert CONF_ASSIST_SCHEDULE_WRITES not in shared_form["data_schema"]({})
+    hass.config_entries.options.async_abort(shared_form["flow_id"])
+
+    for enabled in (True, False):
+        heater = await hass.config_entries.options.async_init(entry.entry_id)
+        assert heater["step_id"] == "heater"
+        defaults = heater["data_schema"]({})
+        assert defaults[CONF_ASSIST_SCHEDULE_WRITES] is not enabled
+        assert defaults[CONF_ASSIST_SETTING_WRITES] is not enabled
+        result = await hass.config_entries.options.async_configure(
+            heater["flow_id"],
+            {CONF_ASSIST_SCHEDULE_WRITES: enabled, CONF_ASSIST_SETTING_WRITES: enabled},
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options == {
+            "retained": "keep",
+            CONF_ASSIST_SCHEDULE_WRITES: enabled,
+            CONF_ASSIST_SETTING_WRITES: enabled,
+        }
+        assert not shared.options
+
+
 # --- Feature B: connection mode option -------------------------------------
 
 
 async def test_shared_settings_apply_to_every_heater(hass, fake_bt) -> None:
     """Clock sync and Boost length live in the Dimplex entry; heaters reload."""
-    from conftest import add_settings
-
     fake_bt.add()
     settings = add_settings(hass)
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
     assert coordinator.update_interval == UPDATE_INTERVAL
     assert coordinator.link.sync_clock  # the default
-    assert not entry.supports_options
+    assert entry.supports_options
 
     result = await hass.config_entries.options.async_init(settings.entry_id)
     assert result["type"] is FlowResultType.FORM

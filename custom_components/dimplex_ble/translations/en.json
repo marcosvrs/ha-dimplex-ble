@@ -143,6 +143,18 @@
           "boost_minutes": "How long the Boost preset heats at the heater's Boost temperature (1–240 min).",
           "email": "For firmware updates: your Dimplex (ConfigR) account. Home Assistant keeps only a sign-in token, not the password. Leave empty for no updates. No account? [Create one]({signup_url}) with **Sign up now**."
         }
+      },
+      "heater": {
+        "title": "Assist controls for this heater",
+        "description": "Choose which additional controls an AI assistant can use on entities you expose to Assist.",
+        "data": {
+          "assist_schedule_writes": "Allow Assist to edit timer programmes",
+          "assist_setting_writes": "Allow Assist to change heater modes and settings"
+        },
+        "data_description": {
+          "assist_schedule_writes": "Allows verified one-day edits on exposed timer calendars. An offline heater is not queued for a later AI write.",
+          "assist_setting_writes": "Allows changing modes, presets, or settings on the relevant exposed entity, including starting Away or Boost."
+        }
       }
     },
     "error": {
@@ -462,6 +474,18 @@
     },
     "schedule_write_conflict": {
       "message": "A day no longer matches either the last attempted change or the heater's previous schedule. It was not overwritten. Use Set schedule to choose the periods you want."
+    },
+    "assist_schedule_pending": {
+      "message": "A change to this day is already waiting for the heater. Resolve it before asking Assist to edit the same day."
+    },
+    "assist_schedule_unknown": {
+      "message": "This timer day could not be verified. No new schedule write was sent."
+    },
+    "assist_schedule_changed": {
+      "message": "This timer day changed since it was read. No new schedule write was sent. Read it again before editing."
+    },
+    "assist_schedule_unconfirmed": {
+      "message": "The heater did not confirm the Assist edit. It will not be retried automatically. Read the day again before editing."
     },
     "schedule_temperature_out_of_range": {
       "message": "A schedule temperature is outside the heater's current setpoint range. No schedule was written."

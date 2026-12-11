@@ -46,6 +46,12 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_20",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_save__mutmut_7",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_restart_cycle__mutmut_6",
+        # A two-step generation advance is still monotonic; consumers only test equality.
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁasync_edit_day__mutmut_99",
+        # Assist never asks for a restore; this parameter is only tested by truthiness.
+        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁasync_edit_day__mutmut_66",
+        # The type cast returns the same object regardless of the annotation.
+        "custom_components.dimplex_ble.llm.x__target__mutmut_10",
         # An initial value every path overwrites before reading it.
         # A first accepted poll sets stale days before the entry becomes usable.
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_8",
