@@ -59,6 +59,53 @@ async def test_nothing_on_disk_loads_empty(hass) -> None:
     assert issue(hass) is None
 
 
+async def test_flushing_an_unchanged_keeper_does_not_create_storage(
+    hass, hass_storage
+) -> None:
+    kept = keeper(hass)
+    await kept.async_load()
+
+    await kept.async_flush()
+
+    assert KEY not in hass_storage
+
+
+async def test_an_old_flushed_keeper_cannot_overwrite_a_newer_backup(
+    hass, hass_storage
+) -> None:
+    first = keeper(hass)
+    first.note_saved("user_timer", 0, EARLY)
+    await first.async_flush()
+    successor = keeper(hass)
+    await successor.async_load()
+    successor.note_saved("user_timer", 0, LATE)
+    await successor.async_flush()
+
+    await first.async_flush()
+
+    assert hass_storage[KEY]["data"]["backup"]["user_timer"][0] == day_to_json(LATE)
+
+
+async def test_legacy_requests_stay_separate_by_programme(hass, hass_storage) -> None:
+    hass_storage[KEY] = {
+        "version": 1,
+        "key": KEY,
+        "data": {
+            "pending": {
+                "user_timer": {"0": day_to_json(EARLY)},
+                "home_all_day": {"0": day_to_json(LATE)},
+            },
+        },
+    }
+    kept = keeper(hass)
+    await kept.async_load()
+
+    assert [batch.changes for batch in kept.pending_batches()] == [
+        {"user_timer": {0: EARLY}},
+        {"home_all_day": {0: LATE}},
+    ]
+
+
 async def test_a_waiting_change_loads_with_its_repair(hass, hass_storage) -> None:
     hass_storage[KEY] = {
         "version": 1,
@@ -91,11 +138,10 @@ async def test_queued_days_are_saved_and_shown_until_saved(hass, hass_storage) -
     assert hass_storage.get(KEY) is None  # written only after the save delay
     async_fire_time_changed_exact(hass, dt_util.utcnow() + timedelta(seconds=1))
     await hass.async_block_till_done()
-    assert hass_storage[KEY]["data"] == {
-        "backup": {},
-        "pending": {
-            "user_timer": {"0": [["06:05", "08:00", 21]], "2": day_to_json(EARLY)}
-        },
+    data = hass_storage[KEY]["data"]
+    assert data["backup"] == {}
+    assert data["pending"] == {
+        "user_timer": {"0": [["06:05", "08:00", 21]], "2": day_to_json(EARLY)}
     }
     assert hass_storage[KEY]["version"] == 1
 

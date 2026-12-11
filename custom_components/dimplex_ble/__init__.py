@@ -13,10 +13,8 @@ from homeassistant.core import CoreState, Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util.hass_dict import HassKey
 
@@ -35,7 +33,7 @@ from .const import (
 from .coordinator import DimplexConfigEntry, DimplexCoordinator
 from .entity import device_info_for_coordinator
 from .link import HeaterLink
-from .schedule_keeper import STORAGE_VERSION, pending_issue_id
+from .schedule_keeper import ScheduleKeeper
 from .services import async_setup_services
 from .settings import CONF_REFRESH_TOKEN, is_settings_entry
 from .stall import async_forget as async_forget_stall
@@ -235,6 +233,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> 
     if unloaded:
         coordinator = entry.runtime_data
         await coordinator.async_shutdown()
+        await coordinator.timers.async_close()
         await coordinator.link.async_close()
         async_forget_stall(hass, entry.entry_id)
     return unloaded
@@ -244,10 +243,15 @@ async def async_remove_entry(hass: HomeAssistant, entry: DimplexConfigEntry) -> 
     """Drop the entry's repairs and its schedule backup together with the entry."""
     _async_forget_setup_retry(hass, entry.entry_id)
     async_forget_stall(hass, entry.entry_id)
-    ir.async_delete_issue(hass, DOMAIN, pending_issue_id(entry.entry_id))
-    await Store(
-        hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.schedules"
-    ).async_remove()
+    coordinator: DimplexCoordinator | None = getattr(entry, "runtime_data", None)
+    if coordinator is None:
+        keeper = ScheduleKeeper(hass, entry.entry_id, entry.title)
+    else:
+        # HA retains runtime_data when platform unload fails. Settle the
+        # existing writer before deleting its Store, even on that path.
+        await coordinator.timers.async_close()
+        keeper = coordinator.timers.keeper
+    await keeper.async_remove()
 
 
 async def async_remove_config_entry_device(

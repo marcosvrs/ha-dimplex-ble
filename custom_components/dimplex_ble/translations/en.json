@@ -362,7 +362,7 @@
     },
     "restore_schedule": {
       "name": "Restore schedule",
-      "description": "Writes Home Assistant's backup copy of the programmes back to the heater. If the heater can't be reached, the change waits and is written when it is next reachable.",
+      "description": "Writes complete backup weeks to the heater after checking its current schedule and temperature range. If the heater can't be reached, the restore waits and repeats these checks on reconnection.",
       "fields": {
         "device_id": {
           "name": "Heater",
@@ -455,7 +455,19 @@
       "message": "The heater didn’t confirm that Boost started. Home Assistant did not send the Boost temperature."
     },
     "fractional_schedule_restore": {
-      "message": "The backup or the last schedule read from the heater contains temperatures with decimal places. Home Assistant can restore only whole-degree schedules."
+      "message": "The backup or the current heater schedule contains fractional temperatures. Home Assistant can restore only whole-degree schedules."
+    },
+    "schedule_day_unreadable": {
+      "message": "The heater didn't return a day needed to check the schedule. No new schedule write was sent."
+    },
+    "schedule_write_conflict": {
+      "message": "A day no longer matches either the last attempted change or the heater's previous schedule. It was not overwritten. Use Set schedule to choose the periods you want."
+    },
+    "schedule_temperature_out_of_range": {
+      "message": "A schedule temperature is outside the heater's current setpoint range. No schedule was written."
+    },
+    "schedule_entry_unloading": {
+      "message": "The heater is reloading or being removed. No further schedule changes were sent."
     },
     "no_schedule_backup": {
       "message": "There is no complete backup of this programme yet."
@@ -484,7 +496,7 @@
     },
     "schedule_pending": {
       "title": "{name}: schedule change waiting",
-      "description": "The heater couldn't be reached when its schedule was changed. Home Assistant keeps the change and writes it as soon as the heater answers again; until then the heater keeps running its previous schedule."
+      "description": "Home Assistant is keeping a schedule change that the heater hasn't confirmed. The change waits if a day cannot be read, it conflicts with a later change, or a temperature is outside the heater's range. A restore also waits if the current schedule contains fractional temperatures. Use Get schedule to see which days are waiting."
     }
   },
   "selector": {

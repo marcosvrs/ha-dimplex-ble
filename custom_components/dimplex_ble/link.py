@@ -12,6 +12,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from typing import Any, NotRequired, TypedDict
 
 from bleak.backends.characteristic import BleakGATTCharacteristic
@@ -33,6 +34,7 @@ from .errors import (
     HeaterUnavailableError,
     ProxyUnavailableError,
     ResponderMissingError,
+    ScheduleCheckError,
     att_error_code,
     classify_pair_error,
     pair_error_code,
@@ -54,6 +56,7 @@ from .protocol import (
     GattAddress,
     HeaterSnapshot,
     SchedulePeriod,
+    UnconfirmedSchedule,
     encode_boost_minutes,
     encode_clock,
     encode_schedule_request,
@@ -63,6 +66,7 @@ from .protocol import (
     parse_clock,
     parse_max_boost_minutes,
     parse_schedule_day,
+    parse_setpoint_range,
     parse_snapshot,
 )
 
@@ -308,6 +312,19 @@ async def _read_selector(
 
 
 type WeekSchedule = list[tuple[SchedulePeriod, ...] | None]
+type ScheduleReadback = dict[
+    int, dict[int, tuple[SchedulePeriod, ...] | UnconfirmedSchedule]
+]
+type ScheduleWrites = dict[int, dict[int, ScheduleWrite]]
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleWrite:
+    """Encoded day with the expected readback and any pending confirmation."""
+
+    periods: tuple[SchedulePeriod, ...]
+    payload: bytes
+    unconfirmed: UnconfirmedSchedule | None
 
 
 async def _read_schedule_day(
@@ -558,21 +575,80 @@ class HeaterLink:
             await _write(client, SETPOINT, target)
         return None
 
-    async def async_save_schedule(
+    async def async_save_schedules(
         self,
-        programme: int,
-        payloads: dict[int, bytes],
-        readback: dict[int, tuple[SchedulePeriod, ...] | None],
+        writes: ScheduleWrites,
+        readback: ScheduleReadback,
+        *,
+        restore: bool,
+        ensure_writable: Callable[[], None],
     ) -> None:
-        """Save encoded days of one programme, reading each back before the next.
+        """Check live days and bounds, then save and verify on the same link.
 
-        ``readback`` collects each day as the heater returns it, so a caller
-        knows which days were saved even when a later one fails.
+        Missing readbacks mean no write was attempted. An unconfirmed write
+        carries the preceding day so retries can protect intervening changes.
         """
-        async with self._operation("save schedule") as client:
-            for day, payload in payloads.items():
-                await _write(client, SCHEDULE, payload)
-                readback[day] = await _read_schedule_day(client, programme, day)
+        async with self._operation("save schedule", check_clock=not restore) as client:
+            temperatures: set[float] = set()
+            checked: dict[tuple[int, int], tuple[SchedulePeriod, ...]] = {}
+            blocked: str | None = None
+            for programme, days in writes.items():
+                observed = readback.setdefault(programme, {})
+                for day, write in days.items():
+                    prior = write.unconfirmed
+                    if restore or prior is not None:
+                        periods = await _read_schedule_day(client, programme, day)
+                        if periods is None:
+                            blocked = blocked or "schedule_day_unreadable"
+                            continue
+                        if prior is not None:
+                            if periods == write.periods:
+                                observed[day] = periods
+                                continue
+                            if periods != prior.before:
+                                blocked = blocked or "schedule_write_conflict"
+                                continue
+                        if restore and any(
+                            not float(p.temperature_c).is_integer() for p in periods
+                        ):
+                            blocked = blocked or "fractional_schedule_restore"
+                            continue
+                        checked[programme, day] = periods
+                    temperatures.update(
+                        period.temperature_c for period in write.periods
+                    )
+            if blocked is not None:
+                raise ScheduleCheckError(blocked)
+            if temperatures:
+                bounds = parse_setpoint_range(
+                    await _read_optional(client, SETPOINT_RANGE)
+                )
+                if bounds is None:
+                    raise ScheduleCheckError("setpoint_unavailable")
+                low, high = bounds
+                if any(not low <= t <= high for t in temperatures):
+                    raise ScheduleCheckError("schedule_temperature_out_of_range")
+            for programme, days in writes.items():
+                observed = readback[programme]
+                for day, write in days.items():
+                    if day in observed:
+                        continue
+                    key = (programme, day)
+                    before = (
+                        checked[key]
+                        if key in checked
+                        else await _read_schedule_day(client, programme, day)
+                    )
+                    ensure_writable()
+                    observed[day] = UnconfirmedSchedule(before)
+                    try:
+                        await _write(client, SCHEDULE, write.payload)
+                    except CharacteristicError:
+                        del observed[day]
+                        raise
+                    current = await _read_schedule_day(client, programme, day)
+                    if current is not None:
+                        observed[day] = current
 
     async def async_gatt_services(self) -> list[GattServiceInfo]:
         """Return service metadata without reading characteristic values."""

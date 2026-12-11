@@ -335,9 +335,13 @@ The repair cannot distinguish an old open link from power, radio, or connection 
 
 The first complete read seeds the backup. After that, a read fills only days the backup does not know yet. Days saved through Home Assistant replace backup days, and a read never does. A heater reset to its factory schedule therefore never overwrites the backup. `restore_schedule` writes whole weeks from the backup and refuses a partial week.
 
+Each restore request checks every affected day before saving on the same connection. Old queue entries without a recorded intent can be confirmed when the heater already matches them, but are never replayed automatically. Independently queued requests cannot block each other.
+
 ### Saving and the pending queue
 
-`set_schedule` writes days one by one inside one operation and reads each day back before the next. A day counts as saved only when the readback matches. When the link fails part way, the saved days stay saved and every programme is read again on a later poll. If the failure was "heater unavailable", the unsaved days join the pending queue and a `schedule_pending_<entry_id>` repair appears. After the next successful poll the coordinator writes the queue in a background task. A newer change of the same day replaces the queued one, and a day the heater refused is dropped.
+Before saving, the link checks the heater's live range for every temperature it will write. It saves and reads back one day at a time. A confirmed mismatch is dropped. An unconfirmed attempt replaces any older queued value for that day; it can only be retried if the day still matches what was read before the attempt. Unsent days are queued on a lost link, not on cancellation. Confirmed days stay in the backup in either case. A waiting change raises the `schedule_pending_<entry_id>` repair.
+
+Once unload begins, no further schedule save is sent. The old keeper finishes any in-flight readback and storage write before reload or removal, so no delayed save can recreate a removed backup.
 
 ## Clock sync
 

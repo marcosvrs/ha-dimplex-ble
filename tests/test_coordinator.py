@@ -108,8 +108,11 @@ class FakeLink:
             self.read_value = payload
         return self.read_value if read_back else payload
 
-    async def async_save_schedule(self, programme, payloads, readback):
-        await self.save(programme, payloads, readback)
+    async def async_save_schedules(self, writes, readback, *, restore, ensure_writable):
+        for programme, days in writes.items():
+            ensure_writable()
+            payloads = {day: write.payload for day, write in days.items()}
+            await self.save(programme, payloads, readback.setdefault(programme, {}))
 
 
 def make(hass, data=None) -> tuple[DimplexCoordinator, FakeLink]:

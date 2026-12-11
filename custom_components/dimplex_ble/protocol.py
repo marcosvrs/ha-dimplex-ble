@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, time
+from itertools import pairwise
 from math import isfinite
 from typing import Final
 
@@ -453,6 +454,15 @@ SNAPSHOT_FIELDS: Final[tuple[GattAddress, ...]] = (
 )
 
 
+def parse_setpoint_range(value: bytes | None) -> tuple[float, float] | None:
+    """Decode the four-byte minimum and maximum Celsius setpoints."""
+    if value is None or len(value) != 4:
+        return None
+    low = _decode_temperature(value, 0)
+    high = _decode_temperature(value, 2)
+    return (low, high) if low is not None and high is not None and low <= high else None
+
+
 def parse_snapshot(
     values: dict[GattAddress, bytes],
     *,
@@ -479,13 +489,8 @@ def parse_snapshot(
     setpoint = values.get(SETPOINT)
     setpoint_c = _decode_temperature(setpoint, 0) if setpoint else None
 
-    limits = values.get(SETPOINT_RANGE)
-    minimum_temperature_c = maximum_temperature_c = None
-    if limits is not None and len(limits) >= 4:
-        low = _decode_temperature(limits, 0)
-        high = _decode_temperature(limits, 2)
-        if low is not None and high is not None and low <= high:
-            minimum_temperature_c, maximum_temperature_c = low, high
+    limits = parse_setpoint_range(values.get(SETPOINT_RANGE))
+    minimum_temperature_c, maximum_temperature_c = limits or (None, None)
 
     room = values.get(ROOM_TEMPERATURE)
     current_temperature_c = _parse_selected_temperature(room, 1)
@@ -615,6 +620,13 @@ class SchedulePeriod:
     temperature_c: float
 
 
+@dataclass(frozen=True, slots=True)
+class UnconfirmedSchedule:
+    """The day before a save whose outcome could not be read back."""
+
+    before: tuple[SchedulePeriod, ...] | None
+
+
 def encode_clock(now: datetime) -> bytes:
     """Encode a local time like ConfigR: whole minutes plus the DST flag.
 
@@ -680,7 +692,7 @@ def encode_schedule_day(
     for index, period in enumerate(ordered):
         if not period.start < period.end:
             raise DimplexProtocolError("A period must end after it starts")
-        if period.start.second or period.end.second:
+        if any(t.second or t.microsecond for t in (period.start, period.end)):
             raise DimplexProtocolError("Periods use whole minutes")
         if index and period.start < ordered[index - 1].end:
             raise DimplexProtocolError("Periods must not overlap")
@@ -726,15 +738,18 @@ def parse_schedule_day(
     for slot in range(SCHEDULE_PERIODS):
         offset = 3 + 6 * slot
         start_h, start_m, end_h, end_m = value[offset : offset + 4]
-        if (start_h, start_m) == (end_h, end_m):
-            continue
         try:
             start = time(start_h, start_m)
             end = time(end_h, end_m)
         except ValueError:
             return None
+        if start == end:
+            continue
         temperature = _decode_temperature(value, offset + 4)
         if end < start or temperature is None:
             return None
         periods.append(SchedulePeriod(start, end, temperature))
-    return tuple(sorted(periods, key=lambda period: period.start))
+    periods.sort(key=lambda period: period.start)
+    if any(first.end > second.start for first, second in pairwise(periods)):
+        return None
+    return tuple(periods)

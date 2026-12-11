@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from datetime import datetime, time, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -11,6 +10,7 @@ import pytest
 import voluptuous as vol
 from bleak.exc import BleakError
 from conftest import FakeProxy
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -92,6 +92,12 @@ def test_parse_sorts_periods_and_keeps_an_empty_day() -> None:
     assert parse_schedule_day(bytes(31)[:1] + bytes((3, 1)) + bytes(28), 3, 1) == ()
 
 
+def test_encode_rejects_subminute_endpoints_that_would_become_empty() -> None:
+    periods = (SchedulePeriod(time(8), time(8, microsecond=1), 21),)
+    with pytest.raises(DimplexProtocolError, match="Periods use whole minutes"):
+        encode_schedule_day(2, 0, periods)
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -103,6 +109,8 @@ def test_parse_sorts_periods_and_keeps_an_empty_day() -> None:
         record(2, 0, "190000001500"),  # 25:00 is not a time
         record(2, 0, "150008001500"),  # ends before it starts
         record(2, 0, "08001500150a"),  # not a decimal digit
+        record(2, 0, "193c193c1500"),  # invalid equal filler timestamps
+        record(2, 0, "0a000c001500" + "08000b001500"),  # unsorted and overlapping
     ],
 )
 def test_parse_rejects_records_that_are_not_the_requested_day(value) -> None:
@@ -374,8 +382,15 @@ async def test_set_schedule_saves_each_day_and_reads_it_back(hass, fake_bt) -> N
     )
 
     writes = schedule_writes(proxy)
-    # Each day is read back before the next one is written.
-    assert [(w[0], w[2]) for w in writes] == [(1, 0), (0, 0), (1, 2), (0, 2)]
+    # Each day is read before saving and checked before touching the next day.
+    assert [(w[0], w[2]) for w in writes] == [
+        (0, 0),
+        (1, 0),
+        (0, 0),
+        (0, 2),
+        (1, 2),
+        (0, 2),
+    ]
     expected = (
         SchedulePeriod(time(6, 30), time(8), 20),
         SchedulePeriod(time(17), time(22), 21),
@@ -435,7 +450,10 @@ async def test_set_schedule_on_a_heater_without_schedules(hass, fake_bt) -> None
 @pytest.mark.parametrize(
     ("periods", "key"),
     [
-        ([{"start": "06:00", "end": "07:00", "temperature": 31}], "invalid_setpoint"),
+        (
+            [{"start": "06:00", "end": "07:00", "temperature": 31}],
+            "schedule_temperature_out_of_range",
+        ),
         (
             [
                 {"start": "06:00", "end": "09:00", "temperature": 21},
@@ -460,10 +478,10 @@ async def test_set_schedule_rejects_before_writing(hass, fake_bt, periods, key) 
 
 
 async def test_set_schedule_needs_the_setpoint_range(hass, fake_bt) -> None:
-    with_schedules(fake_bt.add())
+    proxy = with_schedules(fake_bt.add())
     entry = make_entry(hass)
-    coordinator = await setup(hass, entry)
-    coordinator.data = replace(coordinator.data, minimum_temperature_c=None)
+    await setup(hass, entry)
+    del proxy.values[(0, 0x1006)]
 
     period = [{"start": "07:00", "end": "09:00", "temperature": 21}]
     with pytest.raises(ServiceValidationError) as err:
@@ -472,11 +490,9 @@ async def test_set_schedule_needs_the_setpoint_range(hass, fake_bt) -> None:
         )
     assert err.value.translation_key == "setpoint_unavailable"
 
-    coordinator.data = None
-    with pytest.raises(ServiceValidationError):
-        await set_schedule(
-            hass, entry, programme="user_timer", days=["mon"], periods=period
-        )
+    assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+    await set_schedule(hass, entry, programme="user_timer", days=["mon"], periods=[])
+    assert parse_schedule_day(proxy.schedule[(3, 0)], 3, 0) == ()
 
 
 async def test_set_schedule_validates_its_fields(hass, fake_bt) -> None:
@@ -491,6 +507,27 @@ async def test_set_schedule_validates_its_fields(hass, fake_bt) -> None:
     ):
         with pytest.raises(vol.Invalid):
             await set_schedule(hass, entry, **bad)
+
+
+@pytest.mark.parametrize(
+    "periods", [None, {"start": "07:00", "end": "09:00", "temperature": 21}]
+)
+async def test_set_schedule_requires_a_list_without_clearing_existing_slots(
+    hass, fake_bt, periods
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    await setup(hass, entry)
+    before = proxy.schedule[(3, 0)]
+    proxy.events.clear()
+
+    with pytest.raises(vol.Invalid):
+        await set_schedule(
+            hass, entry, programme="user_timer", days=["mon"], periods=periods
+        )
+
+    assert proxy.schedule[(3, 0)] == before
+    assert not schedule_writes(proxy)
 
 
 # --- Failures part-way and input checks (adversarial review 2026-11-25) -------
@@ -558,8 +595,12 @@ async def test_a_link_error_on_the_first_day_queues_every_day(hass, fake_bt) -> 
     assert coordinator.timers.keeper.pending == {"home_all_day": {0: SAVED, 1: SAVED}}
 
 
-async def test_a_pending_change_survives_a_restart(hass, fake_bt, hass_storage) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_a_pending_change_survives_a_restart(
+    hass, fake_bt, hass_storage, legacy
+) -> None:
     proxy = with_schedules(fake_bt.add())
+    original = proxy.schedule[(3, 4)]
     entry = make_entry(hass)
     hass_storage[f"{DOMAIN}.{entry.entry_id}.schedules"] = {
         "version": 1,
@@ -567,15 +608,72 @@ async def test_a_pending_change_survives_a_restart(hass, fake_bt, hass_storage) 
         "data": {
             "backup": {},
             "pending": {"user_timer": {"4": [["07:00", "09:00", 21]]}},
+            "pending_intents": {
+                "user_timer": {"4": None if legacy else ["edit", False]}
+            },
         },
     }
 
     await setup(hass, entry)
     await hass.async_block_till_done(wait_background_tasks=True)
 
+    if legacy:
+        assert proxy.schedule[(3, 4)] == original
+        assert pending_issue(hass, entry) is not None
+        return
     assert proxy.schedule[(3, 4)][3:9] == bytes.fromhex("070009001500")
     assert entry.runtime_data.timers.keeper.pending == {}
     assert pending_issue(hass, entry) is None
+
+
+@pytest.mark.parametrize(
+    "intent",
+    [
+        None,
+        ["edit", False],
+        ["edit", "false"],
+        ["edit", False, {}],
+        ["edit", False, [0]],
+        ["edit", False, [["07:00", "08:00", 21]], "extra"],
+    ],
+)
+async def test_restart_applies_a_tagged_edit_but_guards_ambiguous_intent(
+    hass, fake_bt, hass_storage, intent
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    if intent == ["edit", False]:
+        live = record(3, 4, "061e091e1505" + USER[12:])
+    elif intent in (["edit", False, {}], ["edit", False, [0]]):
+        live = record(3, 4, "")
+    else:
+        live = record(3, 4, "070008001500")
+    proxy.schedule[(3, 4)] = live
+    entry = make_entry(hass)
+    key = f"{DOMAIN}.{entry.entry_id}.schedules"
+    hass_storage[key] = {
+        "version": 1,
+        "key": key,
+        "data": {
+            "pending": {"user_timer": {"4": [["07:00", "09:00", 21]]}},
+            "pending_intents": {"user_timer": {"4": intent}},
+        },
+    }
+
+    await setup(hass, entry)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    if intent == ["edit", False]:
+        assert proxy.schedule[(3, 4)][3:9] == bytes.fromhex("070009001500")
+        assert pending_issue(hass, entry) is None
+    else:
+        assert proxy.schedule[(3, 4)] == live
+        assert pending_issue(hass, entry) is not None
+        assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+    if intent == ["edit", False, [0]]:
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert proxy.schedule[(3, 4)] == live
+        assert pending_issue(hass, entry) is not None
 
 
 async def test_a_refused_day_is_not_retried(hass, fake_bt) -> None:
@@ -589,6 +687,31 @@ async def test_a_refused_day_is_not_retried(hass, fake_bt) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert coordinator.timers.keeper.pending == {}
+
+
+@pytest.mark.parametrize("disconnects", [False, True])
+async def test_replay_starts_another_request_only_while_the_heater_is_reachable(
+    hass, fake_bt, disconnects
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    before_tue = proxy.schedule[(3, 1)]
+    for day in (0, 1):
+        coordinator.timers.keeper.queue("user_timer", {day: SAVED})
+    if disconnects:
+        fail_saving(proxy, day=0)
+    proxy.events.clear()
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    if disconnects:
+        assert proxy.schedule[(3, 1)] == before_tue
+        assert coordinator.timers.keeper.pending["user_timer"][1] == SAVED
+        assert kinds(proxy.events).count("connect") == 2  # poll, then the failed save
+    else:
+        assert parse_schedule_day(proxy.schedule[(3, 1)], 3, 1) == SAVED
+        assert not coordinator.timers.keeper.pending
 
 
 async def test_the_backup_is_not_overwritten_by_a_reset_heater(hass, fake_bt) -> None:
@@ -644,8 +767,37 @@ async def test_restore_writes_every_backed_up_programme(hass, fake_bt) -> None:
         DOMAIN, "restore_schedule", {"device_id": device_id(hass, entry)}, blocking=True
     )
 
-    saves = [w for w in schedule_writes(proxy) if w[0] == 1]
-    assert len(saves) == 21  # 3 programmes x 7 days
+    writes = schedule_writes(proxy)
+    selectors = {(w[1], w[2]) for w in writes[:21] if w[0] == 0}
+    assert selectors == {
+        (programme, day) for programme in (1, 2, 3) for day in range(7)
+    }
+    assert len([w for w in writes if w[0] == 1]) == 21
+    assert kinds(proxy.events).count("connect") == 1
+    # Each day needs one preflight selection and one readback, not a third
+    # BLE round trip to recapture the preflight record.
+    assert sum(w[0] == 0 for w in writes) == 42
+
+
+@pytest.mark.parametrize("temperature", [5, 30])
+async def test_a_schedule_write_accepts_each_live_range_endpoint(
+    hass, fake_bt, temperature
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    await setup(hass, entry)
+    proxy.values[(0, 0x1006)] = b"\x05\x00\x1e\x00"
+
+    await set_schedule(
+        hass,
+        entry,
+        programme="user_timer",
+        days=["mon"],
+        periods=[{**PERIOD, "temperature": temperature}],
+    )
+    assert parse_schedule_day(proxy.schedule[(3, 0)], 3, 0) == (
+        SchedulePeriod(time(7), time(9), temperature),
+    )
 
 
 async def test_get_schedule_returns_heater_pending_and_backup(hass, fake_bt) -> None:
@@ -704,7 +856,6 @@ async def test_set_schedule_refuses_fractional_temperatures(
     await setup(hass, entry)
     proxy.events.clear()
 
-    # Text fails the schema; numbers get the climate's translated error.
     with pytest.raises((vol.Invalid, ServiceValidationError)) as err:
         await set_schedule(
             hass,
@@ -714,7 +865,9 @@ async def test_set_schedule_refuses_fractional_temperatures(
             periods=[{"start": "07:00", "end": "09:00", "temperature": temperature}],
         )
     if isinstance(err.value, ServiceValidationError):
-        assert err.value.translation_key == "invalid_setpoint"
+        assert err.value.translation_key == "invalid_schedule"
+    else:
+        assert "Temperature must be a number in Celsius" in str(err.value)
     assert schedule_writes(proxy) == []
 
 
@@ -780,14 +933,9 @@ async def test_a_schedule_read_failure_keeps_the_poll_and_retries(
 
 async def test_a_save_refused_for_another_reason_is_not_queued(hass, fake_bt) -> None:
     """Only an unreachable heater queues; e.g. a missing characteristic raises."""
-    from custom_components.dimplex_ble.errors import CharacteristicError
-
-    with_schedules(fake_bt.add())
+    fake_bt.add()
     entry = make_entry(hass)
     coordinator = await setup(hass, entry)
-    coordinator.link.async_save_schedule = AsyncMock(
-        side_effect=CharacteristicError("no schedule characteristic")
-    )
 
     with pytest.raises(ServiceValidationError) as err:
         await set_schedule(
@@ -815,6 +963,22 @@ async def test_only_a_complete_read_seeds_the_backup(hass, fake_bt) -> None:
     assert keeper.backup["user_timer"][5] is not None
 
     await coordinator.timers.async_restore("user_timer")
+
+
+@pytest.mark.parametrize("missing", [[SAVED] * 6, [SAVED] * 6 + [None]])
+async def test_restore_all_refuses_an_incomplete_stored_week_before_writing(
+    hass, fake_bt, missing
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    coordinator.timers.keeper.backup["home_all_day"] = missing
+    proxy.events.clear()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.timers.async_restore()
+
+    assert err.value.translation_key == "no_schedule_backup"
+    assert not [w for w in schedule_writes(proxy) if w[0] == 1]
 
 
 async def test_restore_all_refuses_fractional_backup_before_writing(
@@ -859,12 +1023,617 @@ async def test_restore_with_legacy_backup_and_optional_live_schedule(
         with pytest.raises(ServiceValidationError) as err:
             await coordinator.timers.async_restore("home_all_day")
         assert err.value.translation_key == "fractional_schedule_restore"
-        assert schedule_writes(proxy) == []
+        assert not [w for w in schedule_writes(proxy) if w[0] == 1]
         assert proxy.schedule[2, 0][7:9] == b"\x15\x05"
     else:
         proxy.heal_read((0, 0x1002))
         await coordinator.timers.async_restore("home_all_day")
         assert proxy.schedule[2, 0][7:9] == b"\x15\x00"
+
+
+@pytest.mark.parametrize(
+    ("live_record", "bounds", "key"),
+    [
+        (
+            record(2, 6, "080015001505" + HOME[12:]),
+            b"\x05\x00\x1e\x00",
+            "fractional_schedule_restore",
+        ),
+        (bytes(31), b"\x05\x00\x1e\x00", "schedule_day_unreadable"),
+        (record(2, 6, HOME), b"\x05\x00\x14\x00", "schedule_temperature_out_of_range"),
+        (record(2, 6, HOME), b"\x1e\x00\x05\x00", "setpoint_unavailable"),
+    ],
+)
+async def test_restore_all_checks_every_day_and_live_bounds_before_saving(
+    hass, fake_bt, live_record, bounds, key
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.schedule[(2, 6)] = live_record
+    proxy.values[(0, 0x1006)] = bounds
+    proxy.events.clear()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.timers.async_restore()
+
+    assert err.value.translation_key == key
+    assert proxy.schedule[(2, 6)] == live_record
+    assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+
+
+async def test_a_queued_restore_refuses_tenths_first_seen_on_reconnect(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.connect_error = BleakError("proxy cannot connect")
+    await coordinator.timers.async_restore("home_all_day")
+    assert coordinator.timers.keeper.pending["home_all_day"]
+
+    live = record(2, 0, "080015001505" + HOME[12:])
+    proxy.schedule[(2, 0)] = live
+    proxy.connect_error = None
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert proxy.schedule[(2, 0)] == live
+    assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+    assert coordinator.timers.keeper.pending["home_all_day"]
+
+    proxy.schedule[(2, 0)] = record(2, 0, "080015001600" + HOME[12:])
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert proxy.schedule[(2, 0)] == record(2, 0, HOME)
+    assert not coordinator.timers.keeper.pending
+
+
+@pytest.mark.parametrize("queued", [False, True])
+async def test_an_explicit_edit_checks_the_live_limit_without_clamping(
+    hass, fake_bt, queued
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    original = proxy.schedule[(3, 0)]
+    proxy.events.clear()
+
+    async def edit() -> None:
+        await set_schedule(
+            hass, entry, programme="user_timer", days=["mon"], periods=[PERIOD]
+        )
+
+    if queued:
+        proxy.connect_error = BleakError("unreachable")
+        await edit()
+        proxy.connect_error = None
+
+    proxy.values[(0, 0x1006)] = b"\x05\x00\x14\x00"
+    if queued:
+        await coordinator.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert coordinator.timers.keeper.pending["user_timer"][0] == SAVED
+    else:
+        with pytest.raises(ServiceValidationError) as err:
+            await edit()
+        assert err.value.translation_key == "schedule_temperature_out_of_range"
+
+    assert proxy.schedule[(3, 0)] == original
+    assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+
+
+async def test_unconfirmed_newer_edit_supersedes_an_older_queue_and_survives_reload(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    coordinator.timers.keeper.queue(
+        "user_timer", {0: (SchedulePeriod(time(7), time(9), 20),)}
+    )
+
+    def wrong_day(address, payload) -> None:
+        if address == (0, 0x1002) and payload == b"\x00\x03\x00":
+            proxy.values[address] = record(3, 1, USER)
+
+    proxy.on_write = wrong_day
+    with pytest.raises(HomeAssistantError) as err:
+        await set_schedule(
+            hass, entry, programme="user_timer", days=["mon"], periods=[PERIOD]
+        )
+    assert err.value.translation_key == "schedule_not_saved"
+    assert coordinator.timers.keeper.pending == {"user_timer": {0: SAVED}}
+    assert (await get_schedule(hass, entry))["user_timer"]["heater"]["mon"] is None
+    proxy.events.clear()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data.timers.keeper.pending == {"user_timer": {0: SAVED}}
+    assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+
+    proxy.on_write = None
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not entry.runtime_data.timers.keeper.pending
+    assert entry.runtime_data.timers.keeper.backup["user_timer"][0] == SAVED
+    assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+
+
+async def test_a_known_refusal_is_not_queued_when_the_next_write_disconnects(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    original = proxy.schedule[(3, 0)]
+
+    def refuse_then_disconnect(address, payload) -> None:
+        if address == (0, 0x1002) and payload[0] == 1:
+            if payload[2] == 0:
+                proxy.schedule[(3, 0)] = original
+            else:
+                raise BleakError("link lost")
+
+    proxy.on_write = refuse_then_disconnect
+    with pytest.raises(HomeAssistantError) as err:
+        await set_schedule(
+            hass,
+            entry,
+            programme="user_timer",
+            days=["mon", "tue", "wed"],
+            periods=[PERIOD],
+        )
+    assert err.value.translation_key == "schedule_not_saved"
+    assert coordinator.timers.keeper.pending["user_timer"] == {1: SAVED, 2: SAVED}
+    proxy.on_write = None
+    proxy.events.clear()
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [w[2] for w in schedule_writes(proxy) if w[0] == 1] == [2]
+    assert proxy.schedule[(3, 0)] == original
+
+
+async def test_cancellation_keeps_confirmed_days_without_queuing_unsent_days(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    before_wed = proxy.schedule[(3, 2)]
+    proxy.gatt_turns = 1
+
+    def cancel_after_second_write(address, payload) -> None:
+        if address == (0, 0x1002) and payload[:3] == b"\x01\x03\x01":
+            task.cancel()
+
+    proxy.on_write = cancel_after_second_write
+    task = hass.async_create_task(
+        coordinator.timers.async_save("user_timer", dict.fromkeys(range(3), SAVED))
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert coordinator.timers.keeper.backup["user_timer"][0] == SAVED
+    assert coordinator.timers.keeper.pending == {"user_timer": {1: SAVED}}
+    assert proxy.schedule[(3, 2)] == before_wed
+
+    proxy.on_write = None
+    new_wed = record(3, 2, "061e091e1600" + USER[12:])
+    proxy.schedule[(3, 2)] = new_wed
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.timers.weeks["user_timer"][2] == parse_schedule_day(
+        new_wed, 3, 2
+    )
+
+
+@pytest.mark.parametrize("one_request", [False, True])
+async def test_restart_preserves_independent_restore_requests_and_restore_all_preflight(
+    hass, fake_bt, one_request
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+
+    proxy.connect_error = BleakError("unreachable")
+    if one_request:
+        await coordinator.timers.async_restore()
+    else:
+        await coordinator.timers.async_restore("home_all_day")
+        await coordinator.timers.async_restore("out_all_day")
+    proxy.connect_error = None
+    live_home = record(2, 0, "080015001505" + HOME[12:])
+    live_out = record(1, 0, "0700081e1600" + OUT[12:])
+    proxy.schedule[(2, 0)] = live_home
+    proxy.schedule[(1, 0)] = live_out
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert proxy.schedule[(2, 0)] == live_home
+    assert proxy.schedule[(1, 0)] == (live_out if one_request else record(1, 0, OUT))
+    assert "home_all_day" in entry.runtime_data.timers.keeper.pending
+    assert ("out_all_day" in entry.runtime_data.timers.keeper.pending) == one_request
+
+
+@pytest.mark.parametrize("fails_to_unload", [False, True])
+async def test_removing_an_entry_cancels_the_keepers_own_delayed_save(
+    hass, fake_bt, hass_storage, fails_to_unload
+) -> None:
+    with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    storage_key = f"{DOMAIN}.{entry.entry_id}.schedules"
+    await set_schedule(
+        hass, entry, programme="user_timer", days=["mon"], periods=[PERIOD]
+    )
+
+    try:
+        if fails_to_unload:
+            with patch.object(
+                hass.config_entries,
+                "async_unload_platforms",
+                new=AsyncMock(return_value=False),
+            ):
+                assert not await hass.config_entries.async_unload(entry.entry_id)
+            with pytest.raises(HomeAssistantError) as err:
+                await coordinator.timers.async_save("user_timer", {1: SAVED})
+            assert err.value.translation_key == "schedule_entry_unloading"
+        result = await hass.config_entries.async_remove(entry.entry_id)
+        assert result["require_restart"] is fails_to_unload
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        await hass.async_block_till_done()
+
+        assert storage_key not in hass_storage
+        assert pending_issue(hass, entry) is None
+    finally:
+        if fails_to_unload:
+            # HA explicitly requires a restart after a simulated platform
+            # unload failure and leaves its entry callbacks registered.
+            await entry._async_process_on_unload(hass)
+            await coordinator.async_shutdown()
+
+
+async def test_removal_after_a_failed_unload_waits_for_an_inflight_readback(
+    hass, fake_bt, hass_storage
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    timers = coordinator.timers
+    save_sent = asyncio.Event()
+    release_reply = hass.loop.create_future()
+    remove_store = timers.keeper.async_remove
+    reconciled_at_removal = []
+
+    def hold_readback(address, payload) -> None:
+        if address == (0, 0x1002) and payload[:3] == b"\x01\x03\x00":
+            proxy.read_gate = release_reply
+            save_sent.set()
+
+    async def record_then_remove() -> None:
+        reconciled_at_removal.append(timers.keeper.backup["user_timer"][0])
+        await remove_store()
+
+    proxy.on_write = hold_readback
+    writing = hass.async_create_task(timers.async_save("user_timer", {0: SAVED}))
+    try:
+        await asyncio.wait_for(save_sent.wait(), timeout=2)
+        with patch.object(
+            hass.config_entries,
+            "async_unload_platforms",
+            new=AsyncMock(return_value=False),
+        ):
+            assert not await hass.config_entries.async_unload(entry.entry_id)
+        with patch.object(timers.keeper, "async_remove", new=record_then_remove):
+            removal = hass.async_create_task(
+                hass.config_entries.async_remove(entry.entry_id), eager_start=True
+            )
+            # The same keeper cannot delete its file before the active save
+            # has confirmed its outcome.
+            assert not reconciled_at_removal
+            release_reply.set_result(None)
+            await writing
+            assert (await removal)["require_restart"]
+        assert reconciled_at_removal == [SAVED]
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        await hass.async_block_till_done()
+        assert f"{DOMAIN}.{entry.entry_id}.schedules" not in hass_storage
+    finally:
+        if not release_reply.done():
+            release_reply.set_result(None)
+        await entry._async_process_on_unload(hass)
+        await coordinator.async_shutdown()
+
+
+async def test_unload_does_not_run_a_replay_already_waiting_for_the_schedule_lock(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    before = proxy.schedule[(3, 0)]
+    timers.keeper.queue("user_timer", {0: SAVED})
+
+    async with timers._lock:
+        timers.async_poll_ok()
+        await asyncio.sleep(0)
+        closing = hass.async_create_task(timers.async_close())
+        await asyncio.sleep(0)
+        edit = hass.async_create_task(timers.async_save("user_timer", {5: SAVED}))
+        restore = hass.async_create_task(timers.async_restore("out_all_day"))
+    await closing
+    for action in (edit, restore):
+        with pytest.raises(HomeAssistantError) as err:
+            await action
+        assert err.value.translation_key == "schedule_entry_unloading"
+        assert err.value.translation_domain == DOMAIN
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert proxy.schedule[(3, 0)] == before
+    assert timers.keeper.pending == {"user_timer": {0: SAVED}}
+
+
+@pytest.mark.parametrize(
+    ("one_request", "already_started", "confirmed"),
+    [
+        (False, True, True),
+        (True, True, True),
+        (True, False, False),
+        (True, True, False),
+    ],
+)
+async def test_platform_unload_stops_new_day_writes(
+    hass, fake_bt, one_request, already_started, confirmed
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    timers = coordinator.timers
+    before_mon = proxy.schedule[(3, 0)]
+    before_tue = proxy.schedule[(3, 1)]
+    if one_request:
+        timers.keeper.queue("user_timer", {0: SAVED, 1: SAVED})
+    else:
+        timers.keeper.queue("user_timer", {0: SAVED})
+        timers.keeper.queue("user_timer", {1: SAVED})
+    replay_started = asyncio.Event()
+    platform_unload_started = asyncio.Event()
+    finish_platform_unload = asyncio.Event()
+    first_readback = hass.loop.create_future()
+    unload_platforms = hass.config_entries.async_unload_platforms
+    first_request = b"\x01\x03\x00" if already_started else b"\x00\x03\x00"
+
+    def hold_first_batch(address, payload) -> None:
+        if address == (0, 0x1002) and payload[:3] == first_request:
+            proxy.read_gate = first_readback
+            replay_started.set()
+        elif not confirmed and address == (0, 0x1002) and payload == b"\x00\x03\x00":
+            proxy.values[address] = bytes(31)
+
+    async def hold_platform_unload(*args) -> bool:
+        platform_unload_started.set()
+        await finish_platform_unload.wait()
+        return await unload_platforms(*args)
+
+    proxy.on_write = hold_first_batch
+    replay = hass.async_create_task(timers._async_apply_pending())
+    await asyncio.wait_for(replay_started.wait(), timeout=2)
+    with patch.object(
+        hass.config_entries, "async_unload_platforms", new=hold_platform_unload
+    ):
+        unload = hass.async_create_task(
+            hass.config_entries.async_unload(entry.entry_id)
+        )
+        await asyncio.wait_for(platform_unload_started.wait(), timeout=2)
+        try:
+            first_readback.set_result(None)
+            await replay
+            with pytest.raises(HomeAssistantError) as err:
+                await timers.async_save("user_timer", {1: SAVED})
+            assert err.value.translation_key == "schedule_entry_unloading"
+        finally:
+            finish_platform_unload.set()
+            assert await unload
+
+    if already_started and confirmed:
+        assert timers.keeper.backup["user_timer"][0] == SAVED
+        assert timers.keeper.pending == {"user_timer": {1: SAVED}}
+    else:
+        if not already_started:
+            assert proxy.schedule[(3, 0)] == before_mon
+        assert timers.keeper.pending == {"user_timer": {0: SAVED, 1: SAVED}}
+    assert proxy.schedule[(3, 1)] == before_tue
+    if already_started and not confirmed:
+        proxy.on_write = None
+        proxy.schedule[(3, 0)] = record(3, 0, "061e091e1600" + USER[12:])
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        # Monday's conflict still blocks Tuesday in the same queued request.
+        assert proxy.schedule[(3, 1)] == before_tue
+        assert entry.runtime_data.timers.keeper.pending == {
+            "user_timer": {0: SAVED, 1: SAVED}
+        }
+
+
+async def test_fractional_restore_day_does_not_hide_a_later_confirmation(
+    hass, fake_bt, hass_storage
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    fractional = record(3, 2, "061e091e1505" + USER[12:])
+    proxy.schedule[(3, 2)] = fractional
+    proxy.schedule[(3, 0)] = b"\x00" + encode_schedule_day(3, 0, SAVED)[1:]
+    key = f"{DOMAIN}.{entry.entry_id}.schedules"
+    requested_day = [["07:00", "09:00", 21]]
+    hass_storage[key] = {
+        "version": 1,
+        "key": key,
+        "data": {
+            # Wednesday was not attempted; Monday's earlier reply was lost.
+            "pending": {"user_timer": {"2": requested_day, "0": requested_day}},
+            "pending_intents": {
+                "user_timer": {
+                    "2": ["restore-one", True],
+                    "0": ["restore-one", True, [["06:30", "09:30", 21]]],
+                }
+            },
+        },
+    }
+
+    await setup(hass, entry)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert proxy.schedule[(3, 2)] == fractional
+    assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+    assert entry.runtime_data.timers.keeper.pending == {"user_timer": {2: SAVED}}
+    assert entry.runtime_data.timers.keeper.backup["user_timer"][0] == SAVED
+
+
+@pytest.mark.parametrize("monday", ["conflict", "unreadable", "confirmed"])
+async def test_one_replay_day_does_not_hide_a_matching_day_from_the_same_request(
+    hass, fake_bt, monday, caplog
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    saved_days: set[int] = set()
+
+    def hide_confirmations(address, payload) -> None:
+        if address == (0, 0x1002):
+            if payload[0] == 1:
+                saved_days.add(payload[2])
+            elif payload[2] in saved_days:
+                proxy.values[address] = bytes(31)
+
+    proxy.on_write = hide_confirmations
+    with pytest.raises(HomeAssistantError):
+        await set_schedule(
+            hass, entry, programme="user_timer", days=["mon", "tue"], periods=[PERIOD]
+        )
+    live = {
+        "conflict": record(3, 0, "061e091e1600" + USER[12:]),
+        "unreadable": bytes(31),
+        "confirmed": proxy.schedule[(3, 0)],
+    }[monday]
+    proxy.schedule[(3, 0)] = live
+    proxy.on_write = None
+    proxy.events.clear()
+    caplog.set_level("DEBUG", logger="custom_components.dimplex_ble.schedules")
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert proxy.schedule[(3, 0)] == live
+    assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+    if monday == "confirmed":
+        assert not coordinator.timers.keeper.pending
+    else:
+        assert coordinator.timers.keeper.pending == {"user_timer": {0: SAVED}}
+        key = (
+            "schedule_write_conflict"
+            if monday == "conflict"
+            else "schedule_day_unreadable"
+        )
+        assert any(
+            isinstance(rec.args, tuple)
+            and len(rec.args) == 2
+            and isinstance(rec.args[1], HomeAssistantError)
+            and rec.args[1].translation_key == key
+            for rec in caplog.records
+        )
+    assert coordinator.timers.keeper.backup["user_timer"][1] == SAVED
+
+
+@pytest.mark.parametrize(
+    ("restore", "unchanged"), [(False, True), (False, False), (True, True)]
+)
+async def test_an_uncertain_write_retries_only_if_the_live_day_is_unchanged(
+    hass, fake_bt, restore, unchanged
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    if restore:
+        proxy.schedule[(3, 0)] = record(3, 0, "061e091e1600" + USER[12:])
+        expected = parse_schedule_day(record(3, 0, USER), 3, 0)
+    else:
+        expected = SAVED
+    before = proxy.schedule[(3, 0)]
+    previous_write = False
+
+    def omit_confirmation(address, payload) -> None:
+        nonlocal previous_write
+        if address == (0, 0x1002):
+            if payload[:3] == b"\x01\x03\x00":
+                previous_write = True
+            elif previous_write and payload == b"\x00\x03\x00":
+                proxy.values[address] = bytes(31)
+
+    proxy.on_write = omit_confirmation
+    with pytest.raises(HomeAssistantError) as err:
+        if restore:
+            await coordinator.timers.async_restore("user_timer")
+        else:
+            await set_schedule(
+                hass, entry, programme="user_timer", days=["mon"], periods=[PERIOD]
+            )
+    assert err.value.translation_key == "schedule_not_saved"
+    # The proxy can disappear again between the poll and the pending write.
+    proxy.connect_error = BleakError("proxy disappeared")
+    await coordinator.timers._async_apply_pending()
+    proxy.connect_error = None
+    proxy.on_write = None
+    live = before if unchanged else record(3, 0, "061e091e1600" + USER[12:])
+    proxy.schedule[(3, 0)] = live
+    proxy.events.clear()
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    if unchanged:
+        assert parse_schedule_day(proxy.schedule[(3, 0)], 3, 0) == expected
+        assert not entry.runtime_data.timers.keeper.pending
+    else:
+        assert proxy.schedule[(3, 0)] == live
+        assert not [w for w in schedule_writes(proxy) if w[0] == 1]
+        assert entry.runtime_data.timers.keeper.pending == {"user_timer": {0: SAVED}}
+
+
+@pytest.mark.parametrize("via_action", [True, False])
+async def test_independent_edits_in_one_programme_survive_reload_and_replay_separately(
+    hass, fake_bt, via_action
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    before_mon = proxy.schedule[(3, 0)]
+    proxy.connect_error = BleakError("unreachable")
+    for day, temp in ((0, 25), (1, 19)):
+        if via_action:
+            await set_schedule(
+                hass,
+                entry,
+                programme="user_timer",
+                days=[("mon", "tue")[day]],
+                periods=[{**PERIOD, "temperature": temp}],
+            )
+        else:
+            coordinator.timers.keeper.queue(
+                "user_timer", {day: (SchedulePeriod(time(7), time(9), temp),)}
+            )
+    proxy.schedule[(3, 1)] = record(3, 1, "061e091e1505" + USER[12:])
+    proxy.values[(0, 0x1006)] = b"\x05\x00\x14\x00"
+    proxy.connect_error = None
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert proxy.schedule[(3, 0)] == before_mon
+    assert parse_schedule_day(proxy.schedule[(3, 1)], 3, 1) == (
+        SchedulePeriod(time(7), time(9), 19),
+    )
+    assert entry.runtime_data.timers.keeper.pending == {
+        "user_timer": {0: (SchedulePeriod(time(7), time(9), 25),)}
+    }
 
 
 async def test_a_newer_save_wins_over_an_older_waiting_change(hass, fake_bt) -> None:
