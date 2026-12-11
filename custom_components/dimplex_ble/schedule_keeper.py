@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import time
 from itertools import pairwise
-from math import isfinite
 from typing import Any
 from uuid import uuid4
 
@@ -59,38 +58,36 @@ def day_to_json(periods: Day) -> list[list[Any]]:
 def _day_from_json(raw: object, *, writable: bool = False) -> Day:
     """Decode a day representable by the schedule byte codec."""
     if not isinstance(raw, list) or len(raw) > SCHEDULE_PERIODS:
-        raise ValueError("Invalid schedule day")
+        raise ValueError
     periods: list[SchedulePeriod] = []
     for slot in raw:
         if not isinstance(slot, list) or len(slot) != 3:
-            raise ValueError("Invalid schedule slot")
+            raise ValueError
         start_raw, end_raw, temperature = slot
         if (
             not isinstance(start_raw, str)
-            or len(start_raw) != 5
-            or start_raw[2] != ":"
             or not isinstance(end_raw, str)
-            or len(end_raw) != 5
-            or end_raw[2] != ":"
             or type(temperature) not in (int, float)
-            or temperature <= 0
-            or temperature > (255 if writable else 255.9)
-            or not isfinite(temperature)
+            or not 0 < temperature <= (255 if writable else 255.9)
         ):
-            raise ValueError("Invalid schedule slot")
+            raise ValueError
         start = time.fromisoformat(start_raw)
         end = time.fromisoformat(end_raw)
-        if not start < end:
-            raise ValueError("Invalid schedule period")
-        encoded_temp = temperature * 10
-        if writable and temperature != int(temperature):
-            raise ValueError("Invalid schedule temperature")
-        if encoded_temp != int(encoded_temp):
-            raise ValueError("Invalid schedule temperature")
+        if (
+            start.tzinfo is not None
+            or end.tzinfo is not None
+            or start.isoformat(timespec="minutes") != start_raw
+            or end.isoformat(timespec="minutes") != end_raw
+            or start >= end
+        ):
+            raise ValueError
+        scaled = temperature * (1 if writable else 10)
+        if scaled != int(scaled):
+            raise ValueError
         periods.append(SchedulePeriod(start, end, temperature))
     periods.sort(key=lambda period: period.start)
     if any(current.start < previous.end for previous, current in pairwise(periods)):
-        raise ValueError("Overlapping schedule periods")
+        raise ValueError
     return tuple(periods)
 
 
@@ -108,14 +105,13 @@ def _intent_from_json(value: object, preset: str) -> PendingIntent:
         or not isinstance(restore, bool)
     ):
         return fallback
-        return fallback
     if not previous:
         return (request, restore, None)
     if previous[0] is None:
         return (request, restore, UnconfirmedSchedule(None))
     try:
         before = _day_from_json(previous[0])
-    except TypeError, ValueError:
+    except ValueError:
         return fallback
     return (request, restore, UnconfirmedSchedule(before))
 
@@ -138,9 +134,11 @@ class ScheduleKeeper:
 
     async def async_load(self) -> None:
         """Load the backup and pending changes saved before a restart."""
-        data = await self._store.async_load() or {}
+        data = await self._store.async_load()
+        if not isinstance(data, dict):
+            data = {}
         self.backup = {}
-        raw_backup = data.get("backup", {}) if isinstance(data, dict) else {}
+        raw_backup = data.get("backup")
         if isinstance(raw_backup, dict):
             for preset, week in raw_backup.items():
                 if (
@@ -156,14 +154,14 @@ class ScheduleKeeper:
                     else:
                         try:
                             decoded.append(_day_from_json(raw_day))
-                        except TypeError, ValueError:
+                        except ValueError:
                             decoded.append(None)
                 self.backup[preset] = decoded
 
         self.pending = {}
         self._intents = {}
-        raw_pending = data.get("pending", {}) if isinstance(data, dict) else {}
-        raw_intents = data.get("pending_intents", {}) if isinstance(data, dict) else {}
+        raw_pending = data.get("pending")
+        raw_intents = data.get("pending_intents")
         if isinstance(raw_pending, dict):
             for preset, days in raw_pending.items():
                 if preset not in SCHEDULE_PROGRAMMES or not isinstance(days, dict):
@@ -174,15 +172,15 @@ class ScheduleKeeper:
                     index = int(raw_index)
                     try:
                         periods = _day_from_json(raw_periods, writable=True)
-                    except TypeError, ValueError:
+                    except ValueError:
                         continue
                     self.pending.setdefault(preset, {})[index] = periods
                     saved = (
-                        raw_intents.get(preset, {})
+                        raw_intents.get(preset)
                         if isinstance(raw_intents, dict)
-                        else {}
+                        else None
                     )
-                    value = saved.get(str(index)) if isinstance(saved, dict) else None
+                    value = saved.get(raw_index) if isinstance(saved, dict) else None
                     intent = _intent_from_json(value, preset)
                     self._intents[preset, index] = intent
         self._update_issue()

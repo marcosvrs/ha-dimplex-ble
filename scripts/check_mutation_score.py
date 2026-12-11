@@ -20,9 +20,6 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁ__init____mutmut_11",
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_heater__mutmut_9",
         "custom_components.dimplex_ble.config_flow.x__settings_schema__mutmut_32",
-        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_17",
-        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_19",
-        "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁasync_poll_read__mutmut_4",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_apply_settings__mutmut_1",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_20",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_reconcile__mutmut_2",
@@ -34,7 +31,6 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_18",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_22",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_release_responder__mutmut_1",
-        "custom_components.dimplex_ble.schedule_keeper.xǁScheduleKeeperǁnote_read__mutmut_9",
         # Replay has no work after its loop; return and break both exit the
         # lock and execute the same finally block.
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_1",
@@ -51,7 +47,21 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_14",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_15",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_19",
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_snapshot__mutmut_3",
+        # Valid non-overlapping periods cannot tie on UTC starts after
+        # gap-only events are dropped.
+        "custom_components.dimplex_ble.calendar.xǁDimplexScheduleCalendarǁ_events__mutmut_57",
+        # Combined schedule times and arithmetic midpoints have fold=0.
+        "custom_components.dimplex_ble.calendar.xǁDimplexScheduleCalendarǁ_resolve_wall_time__mutmut_5",
+        "custom_components.dimplex_ble.calendar.xǁDimplexScheduleCalendarǁ_resolve_wall_time__mutmut_25",
+        "custom_components.dimplex_ble.calendar.xǁDimplexScheduleCalendarǁ_resolve_wall_time__mutmut_36",
+        # A different probe fold still detects the same nonexistent times;
+        # a one-third search step still converges to the same gap boundary.
+        "custom_components.dimplex_ble.calendar.xǁDimplexScheduleCalendarǁ_resolve_wall_time__mutmut_20",
+        "custom_components.dimplex_ble.calendar.xǁDimplexScheduleCalendarǁ_resolve_wall_time__mutmut_26",
+        # Inside a DST gap the intermediate host conversion preserves the
+        # instant. At its unambiguous end, either fold gives the same instant.
+        "custom_components.dimplex_ble.calendar.xǁDimplexScheduleCalendarǁ_resolve_wall_time__mutmut_29",
+        "custom_components.dimplex_ble.calendar.xǁDimplexScheduleCalendarǁ_resolve_wall_time__mutmut_37",
         # HA fills a missing step_id with the running step, and a reauth form's name
         # with the entry title: the same values.
         "custom_components.dimplex_ble.config_flow.xǁDimplexBleConfigFlowǁasync_step_user__mutmut_3",

@@ -137,12 +137,7 @@ class TimerProgrammes:
         self._stale = self._cycle_remaining.copy()
         if not self._cycle_remaining:
             self.read_at = dt_util.utcnow()
-        completed_programmes = {
-            programme
-            for programme in SCHEDULE_PROGRAMMES.values()
-            if not any(p == programme for p, _ in self._cycle_remaining)
-        }
-        self._apply(poll.schedules, obtained, completed_programmes)
+        self._apply(poll.schedules, obtained)
 
     @callback
     def async_poll_ok(self) -> None:
@@ -381,9 +376,8 @@ class TimerProgrammes:
         self,
         schedules: dict[int, WeekSchedule],
         obtained: set[tuple[int, int]],
-        completed_programmes: set[int],
     ) -> None:
-        """Merge confirmed days; seed backups only from complete current weeks."""
+        """Merge confirmed days; seed backups only from a complete request."""
         for preset, programme in SCHEDULE_PROGRAMMES.items():
             if programme not in schedules:
                 continue
@@ -391,8 +385,8 @@ class TimerProgrammes:
             for day in range(SCHEDULE_DAYS):
                 if (programme, day) in obtained:
                     week[day] = schedules[programme][day]
-            if programme in completed_programmes:
-                self.keeper.note_read(preset, week)
+            if all((programme, day) in obtained for day in range(SCHEDULE_DAYS)):
+                self.keeper.note_read(preset, schedules[programme])
             if self.weeks.get(preset) != week:
                 self.weeks = {**self.weeks, preset: week}
                 self._notify()

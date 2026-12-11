@@ -705,6 +705,21 @@ def heater_services_without(address: tuple[int, int]):
     return services
 
 
+@pytest.mark.parametrize("properties", [("read",), ("write",)])
+async def test_schedule_snapshot_requires_readable_writable_selector(
+    hass, fake_bt, properties
+) -> None:
+    """A one-way selector is unsupported and must never receive a write."""
+    proxy = fake_bt.add()
+    proxy.services = heater_services_without((0, 0x1002))
+    proxy.services.add((0, 0x1002), properties)
+
+    _, _, schedules = await make_link(hass).async_snapshot(programmes=((1, 0),))
+
+    assert schedules == link_module.SchedulePoll({}, False)
+    assert writes_to(proxy, (0, 0x1002)) == []
+
+
 async def test_a_selector_without_write_response_is_selected_without_one(
     hass, fake_bt
 ) -> None:
@@ -712,7 +727,8 @@ async def test_a_selector_without_write_response_is_selected_without_one(
     proxy.services = heater_services_without(ROOM_TEMPERATURE)
     proxy.services.add(ROOM_TEMPERATURE, ("read", "write-without-response"))
 
-    await make_link(hass).async_snapshot()
+    _, _, schedules = await make_link(hass).async_snapshot()
+    assert schedules == link_module.SchedulePoll({}, True)
 
     assert writes_to(proxy, ROOM_TEMPERATURE) == [
         (b"\x01\x00\x00", False),

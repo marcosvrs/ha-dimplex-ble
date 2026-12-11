@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time as host_time
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -77,6 +78,61 @@ async def test_calendar_dst_gap_fold_and_normal_projection(hass, fake_bt) -> Non
         )
         for event in normal
     ] == [(1, 40, 2, 10)]
+
+
+@pytest.mark.parametrize(
+    ("host_zone", "ha_zone", "query", "weekday", "period"),
+    [
+        (
+            "UTC",
+            "America/Los_Angeles",
+            (
+                datetime(2026, 3, 9, 3, 10, tzinfo=UTC),
+                datetime(2026, 3, 9, 3, 50, tzinfo=UTC),
+            ),
+            6,
+            SchedulePeriod(time(20, 20), time(20, 30), 20),
+        ),
+        (
+            "UTC",
+            "Europe/Berlin",
+            (
+                datetime(2026, 3, 28, 23, 10, tzinfo=UTC),
+                datetime(2026, 3, 28, 23, 50, tzinfo=UTC),
+            ),
+            6,
+            SchedulePeriod(time(0, 20), time(0, 30), 20),
+        ),
+        (
+            "America/Los_Angeles",
+            "UTC",
+            (
+                datetime(1, 1, 1, 0, 10, tzinfo=UTC),
+                datetime(1, 1, 1, 0, 50, tzinfo=UTC),
+            ),
+            0,
+            SchedulePeriod(time(0, 20), time(0, 30), 20),
+        ),
+    ],
+)
+async def test_calendar_uses_ha_date_when_host_date_differs(
+    hass, fake_bt, monkeypatch, host_zone, ha_zone, query, weekday, period
+) -> None:
+    """A differing host date must not select the wrong weekday programme."""
+    fake_bt.add()
+    coordinator = await setup(hass, make_entry(hass))
+    await hass.config.async_set_time_zone(ha_zone)
+    coordinator.timers.weeks = {"user_timer": [(), (), (), (), (), (), ()]}
+    coordinator.timers.weeks["user_timer"][weekday] = (period,)
+    try:
+        with monkeypatch.context() as host_environment:
+            host_environment.setenv("TZ", host_zone)
+            host_time.tzset()
+            events = await calendar(coordinator).async_get_events(hass, *query)
+    finally:
+        host_time.tzset()
+    assert len(events) == 1
+    assert events[0].start.time().replace(tzinfo=None) == period.start
 
 
 async def test_calendar_empty_and_reversed_windows_are_empty(hass, fake_bt) -> None:

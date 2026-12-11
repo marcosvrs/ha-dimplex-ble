@@ -326,16 +326,24 @@ async def test_mismatched_save_restarts_a_partial_schedule_refresh(
     assert timers.keeper.backup["user_timer"][0] == SAVED
 
 
+@pytest.mark.parametrize("sparse_retry", [False, True])
 async def test_an_inflight_schedule_refresh_cannot_overwrite_a_completed_save(
-    hass, fake_bt, monkeypatch
+    hass, fake_bt, monkeypatch, sparse_retry
 ) -> None:
-    with_schedules(fake_bt.add())
+    proxy = with_schedules(fake_bt.add())
     coordinator = await setup(hass, make_entry(hass))
     timers = coordinator.timers
     before = timers.weeks["user_timer"][0]
     original_snapshot = coordinator.link.async_snapshot
     read_finished = asyncio.Event()
     release_poll = asyncio.Event()
+
+    timers.async_mark_due()
+    if sparse_retry:
+        original_monday = proxy.schedule.pop((3, 0))
+        await coordinator.async_refresh()
+        assert timers.records_due() == ((3, 0),)
+        proxy.schedule[(3, 0)] = original_monday
 
     async def delayed_snapshot(*args, **kwargs):
         result = await original_snapshot(*args, **kwargs)
@@ -344,7 +352,6 @@ async def test_an_inflight_schedule_refresh_cannot_overwrite_a_completed_save(
         return result
 
     monkeypatch.setattr(coordinator.link, "async_snapshot", delayed_snapshot)
-    timers.async_mark_due()
     poll = asyncio.create_task(coordinator.async_refresh())
     await read_finished.wait()
 
@@ -1117,6 +1124,37 @@ async def test_only_a_complete_read_seeds_the_backup(hass, fake_bt) -> None:
     assert keeper.backup["user_timer"][5] is not None
 
     await coordinator.timers.async_restore("user_timer")
+
+
+async def test_partial_home_all_day_read_does_not_seed_from_retry_after_reset(
+    hass, fake_bt
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    proxy.schedule[(2, 5)] = bytes(31)
+    entry = make_entry(hass)
+    coordinator = await setup(hass, entry)
+    timers = coordinator.timers
+    keeper = timers.keeper
+
+    assert "user_timer" in keeper.backup
+    assert "out_all_day" in keeper.backup
+    assert "home_all_day" not in keeper.backup
+    assert timers._stale == {(2, 5)}
+    before = timers.weeks["home_all_day"]
+
+    proxy.schedule = defaults()  # a heater reset before the missing-day retry
+    proxy.schedule[(2, 5)] = record(2, 5, "070008001600" + "160016001600" * 3)
+    await coordinator.async_refresh()
+
+    assert timers.weeks["home_all_day"][5] != before[5]
+    assert all(day is not None for day in timers.weeks["home_all_day"])
+    assert "home_all_day" not in keeper.backup
+    with pytest.raises(ServiceValidationError):
+        await timers.async_restore("home_all_day")
+
+    timers.async_mark_due()
+    await coordinator.async_refresh()
+    assert keeper.backup["home_all_day"] == timers.weeks["home_all_day"]
 
 
 @pytest.mark.parametrize("missing", [[SAVED] * 6, [SAVED] * 6 + [None]])
