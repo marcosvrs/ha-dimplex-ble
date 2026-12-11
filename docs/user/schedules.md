@@ -45,9 +45,10 @@ A change saved while the heater is unreachable isn't lost. Home Assistant keeps 
 
 ## Read a programme
 
-`dimplex_ble.get_schedule` returns `read_at`, the time of the last read, and per programme:
+`dimplex_ble.get_schedule` returns `read_at`, the time of the last completed schedule refresh, and per programme:
 
-- `heater`: the programme as last read from the heater
+- `heater`: the last known periods for each day, or `null` for a day that has not been read successfully
+- `stale_days`: days whose current value could not be confirmed; Home Assistant retains any last known periods and retries missing supported days on the next poll
 - `pending`: waiting changes not yet written
 - `backup`: the backup copy kept by Home Assistant
 

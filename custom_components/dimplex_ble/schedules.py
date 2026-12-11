@@ -24,6 +24,7 @@ from .const import DOMAIN
 from .errors import HeaterUnavailableError, ScheduleCheckError
 from .link import (
     HeaterLink,
+    SchedulePoll,
     ScheduleReadback,
     ScheduleWrite,
     ScheduleWrites,
@@ -42,6 +43,11 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+_SCHEDULE_RECORDS = tuple(
+    (programme, day)
+    for programme in SCHEDULE_PROGRAMMES.values()
+    for day in range(SCHEDULE_DAYS)
+)
 
 
 class TimerProgrammes:
@@ -61,12 +67,14 @@ class TimerProgrammes:
         self.link = link
         self._command = command
         self._notify = notify
-        # Timer programme -> 7 days (Monday first); a day is None when unread.
+        # Timer programme -> 7 days (Monday first); None means unread.
         self.weeks: dict[str, WeekSchedule] = {}
         self.read_at: datetime | None = None
+        self._stale: set[tuple[int, int]] = set()
         self.keeper = ScheduleKeeper(hass, entry.entry_id, entry.title)
-        self._due = True
         self._applying_pending = False
+        self._cycle_remaining = _SCHEDULE_RECORDS
+        self._generation = 0
         self._closing = False
         # Saves and the flush of waiting changes never interleave, so a newer
         # save cannot be overwritten by an older waiting one.
@@ -78,15 +86,48 @@ class TimerProgrammes:
         async with self._lock:
             await self.keeper.async_flush()
 
-    def records_due(self) -> tuple[int, ...]:
-        """Return the programme records the next poll reads (none when not due)."""
-        return tuple(SCHEDULE_PROGRAMMES.values()) if self._due else ()
+    @property
+    def generation(self) -> int:
+        """Return the full-refresh generation for associating an in-flight poll."""
+        return self._generation
 
-    def async_poll_read(self, schedules: dict[int, WeekSchedule]) -> None:
-        """Take the programmes a poll read; stay due until one poll read them."""
-        if self._due and schedules and not self._writes_blocked:
-            self._due = False
-            self._apply(schedules)
+    def records_due(self) -> tuple[tuple[int, int], ...]:
+        """Return transient misses each poll, or all days on a full refresh."""
+        return self._cycle_remaining
+
+    def async_poll_read(
+        self,
+        poll: SchedulePoll,
+        requested: tuple[tuple[int, int], ...],
+        generation: int,
+    ) -> None:
+        """Merge confirmed days from the captured request, ignoring obsolete polls."""
+        if (
+            self._writes_blocked
+            or self._lock.locked()
+            or generation != self._generation
+        ):
+            return
+        pairs = set(requested)
+        if not pairs:
+            return
+        if not poll.supported:
+            self._stale = set(self._cycle_remaining)
+            self._cycle_remaining = ()
+            return
+        obtained = {
+            (programme, day)
+            for programme, week in poll.schedules.items()
+            for day, periods in enumerate(week)
+            if periods is not None
+        } & pairs
+        self._cycle_remaining = tuple(
+            pair for pair in self._cycle_remaining if pair not in obtained
+        )
+        self._stale = set(self._cycle_remaining)
+        if not self._cycle_remaining:
+            self.read_at = dt_util.utcnow()
+        self._apply(poll.schedules, obtained)
 
     @callback
     def async_poll_ok(self) -> None:
@@ -148,7 +189,10 @@ class TimerProgrammes:
             )
 
     async def _async_save(self, batch: ScheduleBatch) -> bool:
-        """Save and reconcile a batch. Return False if the link went away."""
+        refresh_was_partial = bool(self._cycle_remaining) and (
+            self._cycle_remaining != _SCHEDULE_RECORDS
+        )
+        self._generation += 1
         writes: ScheduleWrites = {}
         try:
             for preset, days in batch.changes.items():
@@ -184,20 +228,25 @@ class TimerProgrammes:
                 )
             )
         except asyncio.CancelledError:
-            self._due = True
             self._reconcile(batch, writes, observed)
+            self._restart_cycle()
             raise
         except HomeAssistantError as err:
             unavailable = isinstance(err.__cause__, HeaterUnavailableError)
-            if not isinstance(err.__cause__, ScheduleCheckError):
-                self._due = True
             refused = self._reconcile(batch, writes, observed, queue_unsent=unavailable)
+            if not isinstance(err.__cause__, ScheduleCheckError) or (
+                refresh_was_partial and any(observed.values())
+            ):
+                self._restart_cycle()
             if not unavailable:
                 raise
             if not refused:
                 return False
         else:
-            if not self._reconcile(batch, writes, observed):
+            failed = self._reconcile(batch, writes, observed)
+            if refresh_was_partial and any(observed.values()):
+                self._restart_cycle()
+            if not failed:
                 return True
         raise HomeAssistantError(
             translation_domain=DOMAIN, translation_key="schedule_not_saved"
@@ -249,6 +298,12 @@ class TimerProgrammes:
                 )
         return failed
 
+    def _restart_cycle(self) -> None:
+        """Invalidate the refresh after a save changed or may have changed a day."""
+        self._cycle_remaining = _SCHEDULE_RECORDS
+        self._stale = set(_SCHEDULE_RECORDS)
+        self._generation += 1
+
     async def async_restore(self, preset: str | None = None) -> None:
         """Write the backup copy of one programme (or all) back to the heater."""
         async with self._lock:
@@ -294,18 +349,24 @@ class TimerProgrammes:
         set_schedule action.
         """
         del now
-        self._due = True
+        self._cycle_remaining = _SCHEDULE_RECORDS
+        self._generation += 1
 
-    def _apply(self, schedules: dict[int, WeekSchedule]) -> None:
-        """Store the programmes by preset and notify listeners on change."""
-        by_preset = {
-            preset: schedules[programme]
-            for preset, programme in SCHEDULE_PROGRAMMES.items()
-            if programme in schedules
-        }
-        self.read_at = dt_util.utcnow()
-        for preset, week in by_preset.items():
-            self.keeper.note_read(preset, week)
-        if by_preset != self.weeks:
-            self.weeks = by_preset
-            self._notify()
+    def _apply(
+        self,
+        schedules: dict[int, WeekSchedule],
+        obtained: set[tuple[int, int]],
+    ) -> None:
+        """Merge confirmed days; seed backups only from a complete request."""
+        for preset, programme in SCHEDULE_PROGRAMMES.items():
+            if programme not in schedules:
+                continue
+            week = list(self.weeks.get(preset, [None] * SCHEDULE_DAYS))
+            for day in range(SCHEDULE_DAYS):
+                if (programme, day) in obtained:
+                    week[day] = schedules[programme][day]
+            if all((programme, day) in obtained for day in range(SCHEDULE_DAYS)):
+                self.keeper.note_read(preset, schedules[programme])
+            if self.weeks.get(preset) != week:
+                self.weeks = {**self.weeks, preset: week}
+                self._notify()

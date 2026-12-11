@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.const import EntityCategory
@@ -71,30 +71,72 @@ class DimplexScheduleCalendar(DimplexEntity, CalendarEntity):
         return self._events(start_date, end_date)
 
     def _events(self, start: datetime, end: datetime) -> list[CalendarEvent]:
+        """Project wall-clock periods conservatively across local-time transitions.
+
+        Ambiguous endpoints use fold=0 (the earlier instant). A nonexistent
+        endpoint is clipped to the transition boundary: gap-only intervals
+        collapse and are omitted, while intervals crossing the gap retain only
+        their representable portion. These display rules say nothing about the
+        heater's physical handling of DST.
+        """
         week = self.coordinator.timers.weeks.get(self._preset) or []
-        if not week:
+        start_utc = dt_util.as_utc(start)
+        end_utc = dt_util.as_utc(end)
+        if not week or start_utc >= end_utc:
             return []
         zone = dt_util.get_default_time_zone()
-        events: list[CalendarEvent] = []
-        day: date = dt_util.as_local(start).date()
-        last = dt_util.as_local(end).date()
+        scheduled_events: list[tuple[datetime, CalendarEvent]] = []
+        day = start_utc.astimezone(zone).date()
+        last = end_utc.astimezone(zone).date()
         while day <= last:
             for period in week[day.weekday()] or ():
-                begins = datetime.combine(day, period.start, zone)
-                ends = datetime.combine(day, period.end, zone)
-                if begins < end and ends > start:
-                    events.append(
-                        CalendarEvent(
-                            start=begins,
-                            end=ends,
-                            # The end in the title: more-info and the month
-                            # view show only the start time.
-                            summary=f"{period.temperature_c:g} °C until "
-                            f"{period.end:%H:%M}",
+                begins = self._resolve_wall_time(
+                    datetime.combine(day, period.start), zone
+                )
+                ends = self._resolve_wall_time(datetime.combine(day, period.end), zone)
+                begins_utc = dt_util.as_utc(begins)
+                ends_utc = dt_util.as_utc(ends)
+                if (
+                    begins_utc < ends_utc
+                    and begins_utc < end_utc
+                    and ends_utc > start_utc
+                ):
+                    scheduled_events.append(
+                        (
+                            begins_utc,
+                            CalendarEvent(
+                                start=begins,
+                                end=ends,
+                                summary=f"{period.temperature_c:g} °C until "
+                                f"{ends:%H:%M}",
+                            ),
                         )
                     )
             day += timedelta(days=1)
-        return events
+        scheduled_events.sort(key=lambda item: item[0])
+        return [event for _, event in scheduled_events]
+
+    @staticmethod
+    def _resolve_wall_time(wall: datetime, zone: tzinfo) -> datetime:
+        """Resolve with fold=0; clip nonexistent times to the gap boundary."""
+        candidate = wall.replace(tzinfo=zone, fold=0)
+        roundtrip = candidate.astimezone(UTC).astimezone(zone)
+        if roundtrip.replace(tzinfo=None) == wall:
+            return candidate
+        # A nonexistent wall time mapped by fold=0 round-trips forward. Clip
+        # to its earliest representable wall time rather than shifting by gap.
+
+        # Binary-search the forward round-trip interval to the first extant time.
+        low, high = wall, roundtrip.replace(tzinfo=None)
+        while (high - low) > timedelta(microseconds=1):
+            middle = low + (high - low) / 2
+            probe = middle.replace(tzinfo=zone, fold=0)
+            actual = probe.astimezone(UTC).astimezone(zone)
+            if actual.replace(tzinfo=None) == middle:
+                high = middle
+            else:
+                low = middle
+        return high.replace(tzinfo=zone, fold=0)
 
 
 class UserTimerCalendar(DimplexScheduleCalendar):

@@ -181,6 +181,8 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         marks the heater unavailable.
         """
         epoch = self._mode_targets_epoch
+        schedule_request = self.timers.records_due()
+        schedule_generation = self.timers.generation
         try:
             (
                 snapshot,
@@ -188,14 +190,16 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 schedules,
             ) = await self.link.async_snapshot(
                 tuple(SLOW_SETTINGS) if self._settings_due else (),
-                self.timers.records_due(),
+                schedule_request,
             )
             if self._settings_due:
                 # Stay due until every setting was read (a failed read must not
                 # confirm a value just written).
                 self._settings_due = not set(SLOW_SETTINGS) <= set(settings)
                 self._apply_settings(settings)
-            self.timers.async_poll_read(schedules)
+            self.timers.async_poll_read(
+                schedules, schedule_request, schedule_generation
+            )
         except HeaterAuthError as err:
             # The heater answered (it asked for a PIN): not a stall.
             stall.async_poll_ok(

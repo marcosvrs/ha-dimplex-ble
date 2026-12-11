@@ -29,12 +29,14 @@ from custom_components.dimplex_ble.errors import (
     HeaterAuthError,
     HeaterUnavailableError,
 )
+from custom_components.dimplex_ble.link import SchedulePoll
 from custom_components.dimplex_ble.protocol import (
     AWAY_MODE,
     BOOST_REMAINING,
     GDID,
     HEATING_MODE,
     ROOM_TEMPERATURE_OFFSET,
+    SCHEDULE_DAYS,
     SCHEDULE_PROGRAMMES,
     SETBACK,
     SETPOINT,
@@ -84,7 +86,11 @@ class FakeLink:
         self.snapshot_calls.append((settings, programmes))
         if self.error is not None:
             raise self.error
-        return self.snapshot, dict(self.settings), dict(self.schedules)
+        return (
+            self.snapshot,
+            dict(self.settings),
+            SchedulePoll(dict(self.schedules), True),
+        )
 
     async def async_write(self, address, payload):
         self.writes.append((address, payload))
@@ -303,7 +309,14 @@ async def test_a_failed_save_reads_every_programme_again(hass) -> None:
     await coordinator.timers.async_save("user_timer", {0: (PERIOD,)})
     await coordinator.async_refresh()
 
-    assert link.snapshot_calls[-1] == ((), tuple(SCHEDULE_PROGRAMMES.values()))
+    assert link.snapshot_calls[-1] == (
+        (),
+        tuple(
+            (programme, day)
+            for programme in SCHEDULE_PROGRAMMES.values()
+            for day in range(SCHEDULE_DAYS)
+        ),
+    )
 
 
 async def test_a_day_the_heater_did_not_keep_is_an_error(hass) -> None:

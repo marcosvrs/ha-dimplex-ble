@@ -28,6 +28,7 @@ from fakes.proxy import (  # noqa: F401  (re-exported for the tests)
     FakeScanner,
 )
 
+from custom_components.dimplex_ble.link import SchedulePoll
 from custom_components.dimplex_ble.protocol import (
     GDID,
     ROOM_TEMPERATURE_OFFSET,
@@ -116,7 +117,11 @@ def pollable(link, data):
 
     async def async_snapshot(settings=(), programmes=()):
         asked.append(tuple(settings))
-        return data, {address: held[address] for address in settings}, {}
+        return (
+            data,
+            {address: held[address] for address in settings},
+            SchedulePoll({}, True),
+        )
 
     link.async_snapshot = async_snapshot
     link.polled = asked
