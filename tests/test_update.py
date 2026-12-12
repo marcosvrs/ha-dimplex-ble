@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from conftest import ADDRESS, PIN, PROXY, add_settings
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, UnknownFlow
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -551,6 +553,47 @@ async def test_signing_in_again(hass, fake_bt, dimplex, monkeypatch, source) -> 
 
     assert result["reason"] == f"{source}_successful"
     assert entry.data[CONF_REFRESH_TOKEN] == "R"
+
+
+@pytest.mark.parametrize("source", ["reauth", "reconfigure", "options"])
+async def test_aborted_sign_in_does_not_save_credentials(
+    hass, monkeypatch, source
+) -> None:
+    entry = add_settings(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    manager = hass.config_entries.flow
+    data = {"email": "me@example.com", "password": "test-password"}
+    if source == "options":
+        manager = hass.config_entries.options
+        result = await manager.async_init(entry.entry_id)
+        data.update({CONF_SYNC_CLOCK: False, CONF_BOOST_MINUTES: 45.0})
+    elif source == "reauth":
+        result = await entry.start_reauth_flow(hass)
+    else:
+        result = await entry.start_reconfigure_flow(hass)
+
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def delayed_sign_in(session, email, password):
+        entered.set()
+        await finish.wait()
+        return "late-token"
+
+    monkeypatch.setattr(cloud, "async_sign_in", delayed_sign_in)
+    flow_id = result["flow_id"]
+    submit = hass.async_create_task(manager.async_configure(flow_id, data))
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+        manager.async_abort(flow_id)
+    finally:
+        finish.set()
+
+    with pytest.raises(UnknownFlow):
+        await asyncio.wait_for(submit, 5)
+    await hass.async_block_till_done()
+    assert CONF_REFRESH_TOKEN not in entry.data
+    assert entry.options == {}
 
 
 async def test_the_shared_session_outlives_a_heater_reload(hass, fake_bt) -> None:

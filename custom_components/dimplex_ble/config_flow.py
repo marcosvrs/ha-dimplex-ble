@@ -24,6 +24,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, UnitOfTime
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.data_entry_flow import UnknownFlow
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
     NumberSelector,
@@ -377,6 +378,8 @@ class DimplexBleConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None and user_input.get(CONF_EMAIL):
             token, error = await _async_sign_in(self.hass, user_input)
             if error is None:
+                if self._removed:
+                    raise UnknownFlow
                 entry = (
                     self._get_reauth_entry()
                     if self.source == SOURCE_REAUTH
@@ -546,8 +549,12 @@ class DimplexBleConfigFlow(ConfigFlow, domain=DOMAIN):
             # A connected heater does not advertise, so no proxy can be offered
             # until the running link is released (one central at a time).
             if entry.state in (ConfigEntryState.LOADED, ConfigEntryState.SETUP_RETRY):
-                await self.hass.config_entries.async_unload(entry.entry_id)
+                # Abort cleanup must own the restore before unload can suspend.
+                # HA serializes the scheduled reload behind the unload lock.
                 self._reload_entry_id = entry.entry_id
+                await self.hass.config_entries.async_unload(entry.entry_id)
+                if self._removed:
+                    raise UnknownFlow
         # Repairs list only proxies heard after the release: history from
         # before it would offer just the proxy that held the link.
         if repair:
@@ -925,6 +932,8 @@ class DimplexOptionsFlow(OptionsFlow):
             token, error = await _async_sign_in(self.hass, user_input)
             if error is None:
                 if token is not None:
+                    # The options flow may have been dismissed during sign-in.
+                    self.hass.config_entries.options.async_get(self.flow_id)
                     self.hass.config_entries.async_update_entry(
                         entry, data={**entry.data, CONF_REFRESH_TOKEN: token}
                     )
