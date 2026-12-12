@@ -139,6 +139,17 @@ def test_environment_deduplicates_activated_venv_path(gate, monkeypatch, tmp_pat
     ]
 
 
+@pytest.mark.parametrize("workers", ["1", "2"])
+def test_fresh_mutation_process_honors_worker_cap(gate, monkeypatch, workers):
+    monkeypatch.setenv("PYTHON_CPU_COUNT", workers)
+    count = subprocess.check_output(
+        [sys.executable, "-c", "import os; print(os.cpu_count())"],
+        env=gate.environment(),
+        text=True,
+    )
+    assert count.strip() == workers
+
+
 def test_pre_push_main_rejects_missing_branch(gate, tmp_path):
     import os
     import subprocess
