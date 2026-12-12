@@ -1,5 +1,8 @@
 import importlib
 import os
+import subprocess
+import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -173,3 +176,38 @@ def test_pre_push_without_comparison_refs_uses_the_checked_out_branch(
     monkeypatch.setenv("PRE_COMMIT_LOCAL_BRANCH", "refs/tags/topic")
     with pytest.raises(ValueError, match="checked-out branch"):
         gate.outgoing_tree()
+
+
+def test_snapshot_extraction_finishes_when_git_writes_trailing_padding(gate, tmp_path):
+    source = tmp_path / "source.txt"
+    source.write_text("verified source\n")
+    archive_path = tmp_path / "snapshot.tar"
+    with tarfile.open(archive_path, "w") as archive:
+        archive.add(source, arcname="source.txt")
+    with archive_path.open("ab") as archive_padding:
+        archive_padding.write(bytes(1024 * 1024))
+
+    git = tmp_path / "git"
+    git.write_text('#!/bin/sh\nexec /bin/cat "$ARCHIVE_FIXTURE"\n')
+    git.chmod(0o755)
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from pathlib import Path; import sys; "
+            "from local_mutation_gate import extract_archive; "
+            "extract_archive('tree', Path(sys.argv[1]))",
+            str(extracted),
+        ],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}",
+            "PYTHONPATH": str(Path(gate.__file__).resolve().parent),
+            "ARCHIVE_FIXTURE": str(archive_path),
+        },
+        check=True,
+        timeout=5,
+    )
+    assert (extracted / "source.txt").read_text() == "verified source\n"

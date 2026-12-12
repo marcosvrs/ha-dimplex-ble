@@ -218,6 +218,10 @@ def extract_archive(tree: str, root: Path) -> None:
                 if member.mode & (stat.S_ISUID | stat.S_ISGID):
                     raise ValueError(f"unsafe archive mode: {member.name}")
                 tar.extract(member, root, set_attrs=False, numeric_owner=False)
+        # tarfile stops at the tar end marker. Git may still be writing
+        # record padding, so drain the pipe before waiting for its exit.
+        while archive.stdout.read(64 * 1024):
+            pass
         if archive.wait():
             raise subprocess.CalledProcessError(archive.returncode, archive.args)
 

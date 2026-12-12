@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from .const import CONF_ADDRESS, CONF_PASSKEY, CONF_PROXY_SOURCE
 from .coordinator import DimplexConfigEntry
 from .responder import has_responder
+from .settings import boost_minutes, is_settings_entry, sync_clock
 
 # The model is not personal data and is the first thing support needs.
 # The Away return time says when the home is empty (like the schedules, whose
@@ -21,7 +22,14 @@ TO_REDACT = {CONF_ADDRESS, CONF_PASSKEY, CONF_PROXY_SOURCE, "away_until"}
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: DimplexConfigEntry
 ) -> dict[str, Any]:
-    """Return link and coordinator state without secrets."""
+    """Return settings or heater state without secrets."""
+    if is_settings_entry(entry):
+        return {
+            "settings": {
+                "sync_clock": sync_clock(hass),
+                "boost_minutes": boost_minutes(hass),
+            }
+        }
     coordinator = entry.runtime_data
     link = coordinator.link
     snapshot = coordinator.data

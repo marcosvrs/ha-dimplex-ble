@@ -24,6 +24,7 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import (
     MockConfigEntry,
@@ -37,8 +38,10 @@ from custom_components.dimplex_ble import (
 )
 from custom_components.dimplex_ble.const import (
     CONF_ADDRESS,
+    CONF_BOOST_MINUTES,
     CONF_PASSKEY,
     CONF_PROXY_SOURCE,
+    CONF_SYNC_CLOCK,
     DOMAIN,
 )
 from custom_components.dimplex_ble.coordinator import DimplexCoordinator
@@ -56,6 +59,7 @@ from custom_components.dimplex_ble.protocol import (
     SOUND,
 )
 from custom_components.dimplex_ble.schedule_keeper import pending_issue_id
+from custom_components.dimplex_ble.settings import CONF_REFRESH_TOKEN
 from custom_components.dimplex_ble.stall import FAILING_SINCE, stall_issue_id
 
 UNIT = "select.dimplex_panel_heater_am6532_display_temperature_unit"
@@ -554,6 +558,26 @@ async def test_sound_is_read_on_its_own_slow_schedule(hass, fake_bt) -> None:
 
     assert proxy.events.count(("read", "00000005-0000-1000-8000-00805f9b34fb")) > reads
     assert coordinator.settings.get(SOUND) == b"\x00\x00\x00"
+
+
+async def test_settings_diagnostics_download_excludes_sign_in(hass, hass_client) -> None:
+    credential = "test-refresh-token-must-not-be-exported"
+    entry = add_settings(
+        hass,
+        data={CONF_REFRESH_TOKEN: credential, "future_private_setting": "never export"},
+        **{CONF_SYNC_CLOCK: False, CONF_BOOST_MINUTES: 45},
+    )
+    assert await setup(hass, entry)
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass.async_block_till_done()
+
+    client = await hass_client()
+    response = await client.get(f"/api/diagnostics/config_entry/{entry.entry_id}")
+
+    assert response.status == 200
+    result = await response.json()
+    assert result["data"] == {"settings": {"sync_clock": False, "boost_minutes": 45}}
+    assert credential not in await response.text()
 
 
 async def test_diagnostics_redact_the_pin_and_addresses(hass, fake_bt) -> None:
