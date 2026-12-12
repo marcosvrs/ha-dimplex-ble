@@ -24,7 +24,9 @@ def esp_image(size: int = 1000) -> bytes:
     return bytes(body) + hashlib.sha256(bytes(body)).digest()
 
 
-def release(image: bytes, **item: object) -> bytes:
+def release(
+    image: bytes, *, compression: int = zipfile.ZIP_STORED, **item: object
+) -> bytes:
     entry = {
         "module": "UI",
         "seqid": "1",
@@ -34,7 +36,7 @@ def release(image: bytes, **item: object) -> bytes:
         **item,
     }
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
+    with zipfile.ZipFile(buffer, "w", compression=compression) as archive:
         archive.writestr(
             "release_config.json", json.dumps({"ota_file_structure": [entry]})
         )
@@ -63,6 +65,31 @@ def test_reply_status() -> None:
 def test_load_release_accepts_a_matching_image() -> None:
     image = ota.load_release(release(esp_image()), "EP4213")
     assert (image.ep, image.version) == ("EP4213", "5.0")
+
+
+def test_load_release_rejects_an_image_with_a_bad_zip_member_crc() -> None:
+    image = esp_image()
+    damaged = bytes((image[0] ^ 1,)) + image[1:]
+    with pytest.raises(ota.FirmwareFileError, match="failed ZIP validation"):
+        ota.load_release(release(image).replace(image, damaged, 1), "EP4213")
+
+
+@pytest.mark.parametrize("manifest", [True, False])
+def test_load_release_rejects_an_invalid_deflate_block(manifest: bool) -> None:
+    damaged = bytearray(release(esp_image(), compression=zipfile.ZIP_DEFLATED))
+    with zipfile.ZipFile(io.BytesIO(damaged)) as archive:
+        member = archive.infolist()[0 if manifest else 1]
+    # The fixture has no local extra field. DEFLATE block type 3 is reserved.
+    damaged[member.header_offset + 30 + len(member.filename)] = 0x07
+    with pytest.raises(
+        ota.FirmwareFileError,
+        match=(
+            "^Not a Dimplex firmware release$"
+            if manifest
+            else "^The firmware image failed ZIP validation$"
+        ),
+    ):
+        ota.load_release(bytes(damaged), "EP4213")
 
 
 @pytest.mark.parametrize(

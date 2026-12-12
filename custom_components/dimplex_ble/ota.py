@@ -19,6 +19,7 @@ import io
 import json
 import re
 import zipfile
+import zlib
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -103,7 +104,7 @@ def load_release(zip_bytes: bytes, heater_ep: str) -> Image:
     try:
         archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
         config = json.loads(archive.read("release_config.json"))
-    except (zipfile.BadZipFile, KeyError, ValueError) as err:
+    except (zipfile.BadZipFile, KeyError, ValueError, zlib.error) as err:
         raise FirmwareFileError("Not a Dimplex firmware release") from err
     files = config.get("ota_file_structure") or []
     if len(files) != 1:
@@ -120,6 +121,8 @@ def load_release(zip_bytes: bytes, heater_ep: str) -> Image:
         data = archive.read(name)
     except KeyError as err:
         raise FirmwareFileError("The image named in the release is missing") from err
+    except (zipfile.BadZipFile, zlib.error) as err:
+        raise FirmwareFileError("The firmware image failed ZIP validation") from err
     _check_esp_image(data)
     return Image(ep, version, data)
 
