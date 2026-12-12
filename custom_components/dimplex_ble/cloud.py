@@ -210,12 +210,30 @@ async def _token(
         data={"client_id": CLIENT_ID, "scope": SCOPE, **form},
         timeout=TIMEOUT,
     ) as resp:
-        body: dict[str, Any] = await resp.json(content_type=None)
-    if resp.status == 400:
-        raise AuthError("Dimplex no longer accepts the sign-in")
-    if resp.status != 200 or "access_token" not in body:
+        if resp.status not in (200, 400):
+            raise CloudError(f"Token endpoint answered HTTP {resp.status}")
+        try:
+            body = await resp.json(content_type=None)
+        except ValueError:
+            raise CloudError(f"Invalid token response (HTTP {resp.status})") from None
+        if isinstance(body, dict):
+            if (
+                resp.status == 400
+                and body.get("error") == "invalid_grant"
+                and form["grant_type"] == "refresh_token"
+            ):
+                raise AuthError("Dimplex no longer accepts the sign-in")
+            access = body.get("access_token")
+            refresh = body.get("refresh_token", form.get("refresh_token"))
+            if (
+                resp.status == 200
+                and isinstance(access, str)
+                and re.fullmatch(r"[!-~]+", access)
+                and isinstance(refresh, str)
+                and re.fullmatch(r"[!-~]+", refresh)
+            ):
+                return body
         raise CloudError(f"Token endpoint answered HTTP {resp.status}")
-    return body
 
 
 async def async_refresh(

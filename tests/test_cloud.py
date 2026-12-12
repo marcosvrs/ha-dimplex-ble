@@ -149,6 +149,49 @@ async def test_refresh(hass, aioclient_mock, status, body, error) -> None:
     await session.close()
 
 
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [
+        (400, "<html>private body</html>"),
+        (400, '{"error":"invalid_request"}'),
+        (503, "<html>private body</html>"),
+        (200, '["access_token"]'),
+        (200, '{"access_token":"A","refresh_token":null}'),
+        (200, '{"access_token":"A","refresh_token":10}'),
+        (200, '{"access_token":"A","refresh_token":""}'),
+        (200, '{"access_token":""}'),
+        (200, '{"access_token":"A","refresh_token":" "}'),
+        (200, '{"access_token":"A B"}'),
+        (200, r'{"access_token":"A","refresh_token":"R\u0000"}'),
+        (400, '{"error":"invalid_request","access_token":"A","refresh_token":"R"}'),
+    ],
+)
+async def test_unexpected_token_response_does_not_invalidate_sign_in(
+    hass, aioclient_mock, status, text
+) -> None:
+    aioclient_mock.post(TOKEN, status=status, text=text)
+    async with aioclient_mock.create_session(hass.loop) as session:
+        with pytest.raises(cloud.CloudError, match=f"HTTP {status}") as error:
+            await cloud.async_refresh(session, "R")
+    assert not isinstance(error.value, cloud.AuthError)
+    assert "private body" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(400, {"error": "invalid_grant"}), (200, {"access_token": "A"})],
+)
+async def test_invalid_code_exchange_is_not_a_credential_refusal(
+    hass, aioclient_mock, status, body
+) -> None:
+    sign_in_page(aioclient_mock)
+    aioclient_mock.post(TOKEN, status=status, json=body)
+    async with aioclient_mock.create_session(hass.loop) as session:
+        with pytest.raises(cloud.CloudError, match=f"HTTP {status}") as error:
+            await cloud.async_sign_in(session, "me@example.com", "pw")
+    assert not isinstance(error.value, cloud.AuthError)
+
+
 async def test_refresh_sends_the_refresh_grant_and_keeps_a_renewed_token(
     hass, aioclient_mock
 ) -> None:
