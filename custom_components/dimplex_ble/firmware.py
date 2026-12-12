@@ -48,14 +48,24 @@ class DimplexAccount:
             token = None if entry is None else entry.data.get(CONF_REFRESH_TOKEN)
             if entry is None or not token:
                 raise cloud.AuthError("Not signed in")
+
+            def ensure_current_sign_in() -> None:
+                if (
+                    settings_entry(self._hass) is not entry
+                    or entry.data.get(CONF_REFRESH_TOKEN) != token
+                ):
+                    raise cloud.CloudError("Dimplex sign-in changed during refresh")
+
             try:
                 access, renewed = await cloud.async_refresh(self.session, token)
             except cloud.AuthError:
+                ensure_current_sign_in()
                 self._hass.config_entries.async_update_entry(
                     entry, data={**entry.data, CONF_REFRESH_TOKEN: None}
                 )
                 entry.async_start_reauth(self._hass)
                 raise
+            ensure_current_sign_in()
             if renewed != token:
                 self._hass.config_entries.async_update_entry(
                     entry, data={**entry.data, CONF_REFRESH_TOKEN: renewed}

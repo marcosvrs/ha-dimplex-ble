@@ -17,7 +17,8 @@ PREFIX = "custom_components.dimplex_ble"
 LINK = f"{PREFIX}.link"
 METHOD = f"{LINK}.xǁHeaterLinkǁ"
 SHARDS: tuple[tuple[str, ...], ...] = (
-    tuple(f"{PREFIX}.{module}.*" for module in ("config_flow", "ota", "cloud")),
+    # Spread the schedule/protocol work after shard 3 twice hit 90 minutes.
+    tuple(f"{PREFIX}.{module}.*" for module in ("config_flow", "ota", "cloud", "protocol")),
     tuple(
         f"{PREFIX}.{module}.*"
         for module in (
@@ -38,9 +39,6 @@ SHARDS: tuple[tuple[str, ...], ...] = (
             f"{PREFIX}.{module}.*"
             for module in (
                 "stall",
-                "schedule_keeper",
-                "schedules",
-                "protocol",
                 "climate",
                 "calendar",
                 "diagnostics",
@@ -59,7 +57,12 @@ SHARDS: tuple[tuple[str, ...], ...] = (
     # module functions, dunder methods and the proxy link lease
     (f"{LINK}.x_*", f"{METHOD}__*", f"{LINK}.xǁ_ProxyLinksǁ*"),
     (f"{METHOD}_[a-df-z]*",),  # private methods except _e...
-    (f"{METHOD}_e*", f"{METHOD}[a-z]*"),  # _ensure_link and the public methods
+    (
+        f"{METHOD}_e*",
+        f"{METHOD}[a-z]*",
+        f"{PREFIX}.schedule_keeper.*",
+        f"{PREFIX}.schedules.*",
+    ),
 )
 
 

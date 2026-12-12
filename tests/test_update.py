@@ -147,6 +147,26 @@ async def test_the_lookup_uses_the_shared_session_and_a_fresh_token(
     assert signed_in.data[CONF_REFRESH_TOKEN] == "R2"  # Dimplex renewed it
 
 
+@pytest.mark.parametrize("refused", [False, True])
+async def test_stale_refresh_does_not_change_a_new_sign_in(
+    hass, signed_in, monkeypatch, refused
+) -> None:
+    async def stale_refresh(session, token):
+        hass.config_entries.async_update_entry(
+            signed_in, data={**signed_in.data, CONF_REFRESH_TOKEN: "new-sign-in"}
+        )
+        if refused:
+            raise cloud.AuthError("invalid_grant")
+        return "old-access", "old-renewal"
+
+    monkeypatch.setattr(cloud, "async_refresh", stale_refresh)
+    with pytest.raises(cloud.CloudError, match="^Dimplex sign-in changed during refresh$"):
+        await account(hass).async_access_token()
+
+    assert signed_in.data[CONF_REFRESH_TOKEN] == "new-sign-in"
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
 async def test_an_unchanged_refresh_token_is_not_written_again(
     hass, fake_bt, dimplex, signed_in, monkeypatch
 ) -> None:
