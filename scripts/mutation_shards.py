@@ -16,9 +16,14 @@ PREFIX = "custom_components.dimplex_ble"
 # them, and a new class in link.py fails the partition check until it is added.
 LINK = f"{PREFIX}.link"
 METHOD = f"{LINK}.xǁHeaterLinkǁ"
+PROTOCOL_FUNCTION = f"{PREFIX}.protocol.x"
 SHARDS: tuple[tuple[str, ...], ...] = (
-    # Spread the schedule/protocol work after shard 3 twice hit 90 minutes.
-    tuple(f"{PREFIX}.{module}.*" for module in ("config_flow", "ota", "cloud", "protocol")),
+    (
+        *(f"{PREFIX}.{module}.*" for module in ("config_flow", "ota", "cloud")),
+        # The parse group includes parse_snapshot; run the other protocol
+        # functions on shard 5 rather than put both on the critical path.
+        f"{PROTOCOL_FUNCTION}_p*",
+    ),
     tuple(
         f"{PREFIX}.{module}.*"
         for module in (
@@ -33,8 +38,6 @@ SHARDS: tuple[tuple[str, ...], ...] = (
         )
     ),
     (
-        f"{PREFIX}.x_*",
-        f"{PREFIX}.xǁ*",
         *(
             f"{PREFIX}.{module}.*"
             for module in (
@@ -54,9 +57,19 @@ SHARDS: tuple[tuple[str, ...], ...] = (
             )
         ),
     ),
-    # module functions, dunder methods and the proxy link lease
-    (f"{LINK}.x_*", f"{METHOD}__*", f"{LINK}.xǁ_ProxyLinksǁ*"),
-    (f"{METHOD}_[a-df-z]*",),  # private methods except _e...
+    # Shard 4 had headroom; take integration entry setup/unload off shard 3.
+    (
+        f"{PREFIX}.x_*",
+        f"{PREFIX}.xǁ*",
+        f"{LINK}.x_*",
+        f"{METHOD}__*",
+        f"{LINK}.xǁ_ProxyLinksǁ*",
+    ),
+    (
+        f"{METHOD}_[a-df-z]*",  # private methods except _e...
+        f"{PROTOCOL_FUNCTION}_[!p]*",
+        f"{PROTOCOL_FUNCTION}ǁ*",
+    ),
     (
         f"{METHOD}_e*",
         f"{METHOD}[a-z]*",
