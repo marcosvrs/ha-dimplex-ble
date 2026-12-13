@@ -6,6 +6,9 @@ substitutions:
   # esp32-generic/esp32-generic-c6.yaml  ESP32-C6
   # or a vendor board file. For an Ethernet board, delete wifi: below.
   proxy_board: esp32-generic/esp32-generic-s3.yaml
+  # The pinned WT32-ETH01 package reserves four proxy slots; the generic
+  # packages above reserve three. Override for a different slot configuration.
+  dimplex_other_ble_slots: ${ 4 if proxy_board == "wt32/wt32-eth01.yaml" else 3 }
 
 packages:
   bluetooth_proxy:
