@@ -1,8 +1,11 @@
 import importlib
 import os
+import select
+import signal
 import subprocess
 import sys
 import tarfile
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -139,15 +142,161 @@ def test_environment_deduplicates_activated_venv_path(gate, monkeypatch, tmp_pat
     ]
 
 
-@pytest.mark.parametrize("workers", ["1", "2"])
-def test_fresh_mutation_process_honors_worker_cap(gate, monkeypatch, workers):
-    monkeypatch.setenv("PYTHON_CPU_COUNT", workers)
+@pytest.mark.parametrize(
+    ("platform", "override", "expected"),
+    [
+        ("darwin", None, 2),
+        ("darwin", "1", 1),
+        ("linux", None, None),
+        ("linux", "2", 2),
+    ],
+)
+def test_fresh_mutation_process_honors_worker_cap(
+    gate, monkeypatch, platform, override, expected
+):
+    monkeypatch.setattr(gate.sys, "platform", platform)
+    if override is None:
+        monkeypatch.delenv("PYTHON_CPU_COUNT", raising=False)
+    else:
+        monkeypatch.setenv("PYTHON_CPU_COUNT", override)
+    command = [sys.executable, "-c", "import os; print(os.cpu_count())"]
+    if expected is None:
+        expected = int(subprocess.check_output(command))
     count = subprocess.check_output(
-        [sys.executable, "-c", "import os; print(os.cpu_count())"],
+        command,
         env=gate.environment(),
         text=True,
     )
-    assert count.strip() == workers
+    assert int(count) == expected
+
+
+def test_mutation_deadline_terminates_the_process_group(gate, tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "run_mutation_testing.sh").write_text("sleep 60 &\nwait\n")
+    runner = """
+import subprocess
+from pathlib import Path
+from local_mutation_gate import environment, mutation_runner
+try:
+    with mutation_runner() as run:
+        run(Path.cwd(), environment(), 0.25)
+except subprocess.TimeoutExpired:
+    print("mutation deadline reached")
+else:
+    raise SystemExit("mutation runner did not time out")
+"""
+    # The descendant inherits stdout. communicate() also has to see EOF,
+    # so killing only the shell cannot get this result.
+    result = subprocess.run(
+        [sys.executable, "-c", runner],
+        cwd=tmp_path,
+        env=os.environ
+        | {"PYTHONPATH": str(Path(gate.__file__).resolve().parent)},
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+    assert result.stdout.strip() == "mutation deadline reached"
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_mutation_cancellation_keeps_signal_status_and_stops_workers(
+    gate, tmp_path, signum
+):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "run_mutation_testing.sh").write_text(
+        'sleep 60 &\nprintf "%s\\n" "$$"\nwait\n'
+    )
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import signal\n"
+            "from pathlib import Path\n"
+            "from local_mutation_gate import MutationInterrupted, environment, mutation_runner\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+            "try:\n"
+            "    with mutation_runner() as run:\n"
+            "        run(Path.cwd(), environment(), 30)\n"
+            "except MutationInterrupted as error:\n"
+            "    signal.raise_signal(error.signum)\n",
+        ],
+        cwd=tmp_path,
+        env=os.environ
+        | {"PYTHONPATH": str(Path(gate.__file__).resolve().parent)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    worker_group = None
+    try:
+        assert process.stdout is not None
+        assert select.select([process.stdout], [], [], 5)[0]
+        worker_group = int(process.stdout.readline())
+        process.send_signal(signum)
+        # A detached worker keeping stdout or stderr open prevents EOF.
+        process.communicate(timeout=5)
+        assert process.returncode == -signum
+    except BaseException:
+        if worker_group is not None:
+            with suppress(ProcessLookupError):
+                os.killpg(worker_group, signal.SIGKILL)
+        process.kill()
+        process.communicate(timeout=5)
+        raise
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_mutation_finalization_finishes_proof_and_cleans_snapshot(
+    gate, tmp_path, signum
+):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "run_mutation_testing.sh").write_text("exit 0\n")
+    runner = """
+import signal
+import sys
+import tempfile
+from pathlib import Path
+from local_mutation_gate import MutationInterrupted, environment, mutation_runner
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+try:
+    with mutation_runner() as run, tempfile.TemporaryDirectory(dir=Path.cwd()) as temp:
+        assert run(Path.cwd(), environment(), 5) == 0
+        print(temp, flush=True)
+        assert sys.stdin.readline() == "finish\\n"
+        Path("proof").write_text("complete\\n")
+except MutationInterrupted as error:
+    signal.raise_signal(error.signum)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", runner],
+        cwd=tmp_path,
+        env=os.environ
+        | {"PYTHONPATH": str(Path(gate.__file__).resolve().parent)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        try:
+            assert process.stdout is not None
+            assert select.select([process.stdout], [], [], 5)[0]
+            snapshot = Path(process.stdout.readline().strip())
+            assert snapshot.parent == tmp_path.resolve() and snapshot.is_dir()
+            process.send_signal(signum)
+            process.communicate("finish\n", timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+    assert process.returncode == -signum
+    assert (tmp_path / "proof").read_text() == "complete\n"
+    assert not snapshot.exists()
 
 
 def test_pre_push_main_rejects_missing_branch(gate, tmp_path):

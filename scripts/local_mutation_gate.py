@@ -6,14 +6,19 @@ import importlib.metadata
 import json
 import os
 import platform
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from check_mutation_score import THRESHOLD, calculate_mutation_score
+
+MUTATION_RUN_TIMEOUT_SECONDS = 6 * 60 * 60
 
 ENVIRONMENT = {
     "PATH",
@@ -151,6 +156,9 @@ def result_valid(result: dict, key: str) -> bool:
 def environment() -> dict[str, str]:
     values = {name: os.environ[name] for name in ENVIRONMENT if name in os.environ}
     values.update(PYTHONHASHSEED="0", PYTHONNOUSERSITE="1", TZ="UTC")
+    if sys.platform == "darwin":
+        # A wide mutmut forkserver can block both directions of its pipe.
+        values.setdefault("PYTHON_CPU_COUNT", "2")
     venv = Path(sys.prefix).resolve()
     values["VIRTUAL_ENV"] = str(venv)
     venv_bin = str(venv / "bin")
@@ -228,6 +236,69 @@ def extract_archive(tree: str, root: Path) -> None:
             raise subprocess.CalledProcessError(archive.returncode, archive.args)
 
 
+class MutationInterrupted(Exception):
+    """Unwind the mutation snapshot before re-raising a termination signal."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+@contextmanager
+def mutation_runner() -> Iterator[Callable[[Path, dict[str, str], float], int]]:
+    """Keep termination handling active until the snapshot and proof are closed."""
+    runner: subprocess.Popen[bytes] | None = None
+    requested_signal: int | None = None
+
+    def stop_group() -> None:
+        if runner is not None:
+            with suppress(ProcessLookupError):
+                os.killpg(runner.pid, signal.SIGKILL)
+
+    def terminate(signum: int, _frame: object) -> None:
+        nonlocal requested_signal
+        if requested_signal is None:
+            requested_signal = signum
+        stop_group()
+
+    def run(root: Path, env: dict[str, str], timeout: float) -> int:
+        nonlocal runner
+        if requested_signal is not None:
+            raise MutationInterrupted(requested_signal)
+        with subprocess.Popen(
+            ["/bin/bash", "scripts/run_mutation_testing.sh"],
+            cwd=root,
+            env=env,
+            start_new_session=True,
+        ) as process:
+            runner = process
+            if requested_signal is not None:
+                stop_group()
+            try:
+                return runner.wait(timeout=timeout)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                stop_group()
+                raise
+            finally:
+                runner = None
+
+    # Install before spawning: a signal during Popen is recorded and handled
+    # as soon as the process group is available. If the run already finished,
+    # allow proof validation and TemporaryDirectory cleanup before exiting.
+    handlers = {
+        signum: signal.signal(signum, terminate)
+        for signum in (signal.SIGTERM, signal.SIGHUP)
+        if signal.getsignal(signum) != signal.SIG_IGN
+    }
+    try:
+        yield run
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+        if requested_signal is not None:
+            raise MutationInterrupted(requested_signal)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pre-push", action="store_true")
@@ -262,16 +333,16 @@ def main() -> int:
         except OSError, ValueError:
             pass
 
-    with tempfile.TemporaryDirectory(prefix="dimplex-mutation-") as temp:
+    with mutation_runner() as run, tempfile.TemporaryDirectory(
+        prefix="dimplex-mutation-"
+    ) as temp:
         root = Path(temp)
         extract_archive(tree, root)
         (root / ".venv").symlink_to(venv, target_is_directory=True)
-        status = subprocess.run(
-            ["bash", "scripts/run_mutation_testing.sh"],
-            cwd=root,
-            env=env,
-            executable="/bin/bash",
-        ).returncode
+        try:
+            status = run(root, env, MUTATION_RUN_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            sys.exit("Local mutation testing exceeded six hours; no proof was saved.")
         if status or key is None:
             return status
 
@@ -296,4 +367,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except MutationInterrupted as error:
+        signal.raise_signal(error.signum)
+        raise SystemExit(128 + error.signum) from None
