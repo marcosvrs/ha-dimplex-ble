@@ -261,7 +261,7 @@ Each install attempt plays the next case. The attempt counter and the reported v
 | 0 | Replies with a nonzero status | Refusal and cleanup |
 | 1 | Stops replying | The 30-second reply timeout |
 | 2 | Reboots, dropping the link | Dropped-link detection and cleanup on a dead link |
-| 3 and later | Completes, then reports UI 5.0 | The full sequence and the version confirmation |
+| 3 and later | Replies to Verify, then reboots and reports UI 5.0 | Post-reboot version confirmation without relying on ExitOTA |
 
 The reboot case exposed two faults, both fixed on 2026-11-25. Cleanup errors hid the reason the update stopped, and the dropped link surfaced only after the 30-second timeout. The rebooting emulator also produced the GATT 133 failure that the integration now reports as a dropped link.
 

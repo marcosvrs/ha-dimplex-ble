@@ -189,9 +189,11 @@ Each install attempt plays the next case at row 50 of the image:
 - **Attempt 0**: refuses the row
 - **Attempt 1**: stops answering, so Home Assistant must time out
 - **Attempt 2**: reboots, so the link drops
-- **Attempt 3 and later**: accepts the image, then reports display version 5.0
+- **Attempt 3 and later**: replies to a successful Verify, reboots, then reports display version 5.0 on the next connection
 
 The attempt counter and the reported version persist across reboots. Erase the ESP32's flash before flashing it again to start from attempt 0.
+
+ExitOTA aborts a pending transfer without an application reply; it does not commit the version. Writing `00` to the OTA trigger does not abort a transfer. The emulator waits briefly after queuing the Verify reply so its test-board Bluetooth stack can send it before reboot; this delay does not model heater timing.
 
 ### Rules for the emulator
 

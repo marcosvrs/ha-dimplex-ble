@@ -35,7 +35,7 @@ esp32_ble:
 globals:
   - {id: ota_enabled, type: bool, restore_value: no, initial_value: "false"}
   - {id: ota_active, type: bool, restore_value: no, initial_value: "false"}
-  - {id: ota_verified, type: bool, restore_value: no, initial_value: "false"}
+  - {id: ota_reboot_pending, type: bool, restore_value: no, initial_value: "false"}
   - {id: ota_size, type: uint32_t, restore_value: no, initial_value: "0"}
   - {id: ota_received, type: uint32_t, restore_value: no, initial_value: "0"}
   - {id: ota_rows, type: uint32_t, restore_value: no, initial_value: "0"}
@@ -228,12 +228,11 @@ esp32_ble_server:
           on_write:
             then:
               - lambda: |-
-                  id(ota_enabled) = x.size() == 1 && x[0] == 1;
-                  ESP_LOGI("emu", "OTA mode %s", id(ota_enabled) ? "on" : "off");
-                  if (!id(ota_enabled)) id(ota_active) = false;
-              - ble_server.characteristic.set_value:
-                  id: c1_300e
-                  value: !lambda return x;
+                  // UI 5.0's trigger enables OTA; 00 is not a stop command.
+                  if (x.size() == 1 && x[0] == 1) {
+                    id(ota_enabled) = true;
+                    ESP_LOGI("emu", "OTA mode enabled");
+                  }
     - uuid: 00000000-0002-1000-8000-00805f9b34fb
       characteristics:
         - id: c2_0005
@@ -335,6 +334,7 @@ esp32_ble_server:
               - lambda: |-
                   // ConfigR frame: 01 | cmd | len LE16 | payload | cksum | 17
                   id(reply_due) = false;
+                  if (id(ota_reboot_pending)) return;
                   auto answer = [&](uint8_t status) {
                     id(reply) = {0x01, status, (uint8_t) (-(0x17 + 0x01 + status)), 0x17};
                     id(reply_due) = true;
@@ -357,7 +357,7 @@ esp32_ble_server:
                     }
                     id(ota_size) = p[9] | (p[10] << 8) | (p[11] << 16) | ((uint32_t) p[12] << 24);
                     id(ota_received) = 0; id(ota_rows) = 0; id(ota_crc) = 0x1D0F;
-                    id(ota_active) = true; id(ota_verified) = false;
+                    id(ota_active) = true;
                     ESP_LOGI("emu", "enter: %u bytes, attempt %d", id(ota_size), id(attempt));
                     answer(0x00); return;
                   }
@@ -384,22 +384,20 @@ esp32_ble_server:
                     answer(0x00); return;
                   }
                   if (cmd == 0x35) {
-                    uint16_t want = p[0] | (p[1] << 8);
+                    uint16_t want = len == 2 ? p[0] | (p[1] << 8) : 0;
                     bool ok = id(ota_active) && len == 2 && id(ota_received) == id(ota_size) && want == id(ota_crc);
                     ESP_LOGI("emu", "verify: %s (got %u/%u bytes, crc %04X, sent %04X)", ok ? "OK" : "FAILED",
                              id(ota_received), id(ota_size), id(ota_crc), want);
-                    id(ota_verified) = ok;
+                    if (ok) {
+                      id(ota_active) = false;
+                      id(ota_reboot_pending) = true;
+                    }
                     answer(ok ? 0x00 : 0x15); return;
                   }
                   if (cmd == 0x3B) {
-                    ESP_LOGI("emu", "exit (verified %d)", id(ota_verified));
+                    ESP_LOGI("emu", "exit without application reply");
                     id(ota_active) = false;
-                    if (id(ota_verified)) {
-                      id(ui_major) = 5; id(ui_minor) = 0;
-                      id(ui_reply) = {1, 5, 0};
-                      ESP_LOGI("emu", "now reporting UI 5.0");
-                    }
-                    answer(0x00); return;
+                    return;
                   }
                   ESP_LOGE("emu", "unknown command 0x%02X", cmd);
                   answer(0x0A);
@@ -412,3 +410,13 @@ esp32_ble_server:
                         value: !lambda return id(reply);
                     - ble_server.characteristic.notify:
                         id: ota_cmd
+                    - if:
+                        condition:
+                          lambda: return id(ota_reboot_pending);
+                        then:
+                          # Give the queued BLE notification time to leave before
+                          # this test board reboots. This is not heater timing.
+                          - delay: 250ms
+                          - lambda: |-
+                              id(ui_major) = 5; id(ui_minor) = 0;
+                              App.safe_reboot();
