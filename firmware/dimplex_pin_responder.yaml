@@ -2,12 +2,16 @@
 # before pairing. The PIN stays in RAM, is never logged, and 1000000 means
 # disarmed (docs/technical/architecture.md).
 
+substitutions:
+  # Count all slots reserved by components other than this responder.
+  dimplex_other_ble_slots: 3
+
 esphome:
   min_version: 2026.11.0
 
 esp32_ble:
   io_capability: keyboard_only # the heater shows the PIN; the proxy types it
-  max_connections: 4 # 3 proxy slots + this ble_client
+  max_connections: ${ (dimplex_other_ble_slots | int(none)) + 1 }
 
 # Firmware uploads must use the API key: a plaintext upload could replace the
 # firmware and capture the PINs. ota_esphome is the stock proxy's OTA.
