@@ -181,35 +181,12 @@ ESPHome's native API has no passkey message, so a stock ESPHome package on the p
 
 ### The firmware package
 
-[`firmware/dimplex_pin_responder.yaml`](../../firmware/dimplex_pin_responder.yaml) uses stock components only. It keeps the PIN in a global that lives in memory only, where 1000000 means disarmed. Its core is the passkey handler:
+[`firmware/dimplex_pin_responder.yaml`](../../firmware/dimplex_pin_responder.yaml) keeps the PIN in memory only, with `1000000` meaning disarmed. A passkey request replaces any earlier wait and fires an event with only the heater address. The responder waits up to 25 seconds, below the 30-second Security Manager Protocol (SMP) response timer, and only replies with a PIN armed in the last three minutes.
 
-```yaml
-ble_client:
-  - id: dimplex_pin_client
-    mac_address: "00:00:00:00:00:00" # retargeted by dimplex_pin_arm
-    auto_connect: false
-    on_passkey_request:
-      - homeassistant.event:
-          event: esphome.dimplex_passkey_request
-          data:
-            address: !lambda "return std::string(id(dimplex_pin_client).address_str());"
-      - wait_until:
-          condition:
-            lambda: "return id(dimplex_pin) <= 999999;"
-          timeout: 25s # below the 30 s SMP response timer
-      - if:
-          condition:
-            lambda: "return id(dimplex_pin) <= 999999 && (millis() - id(dimplex_pin_set_ms)) < 180000;"
-          then:
-            - ble_client.passkey_reply:
-                id: dimplex_pin_client
-                passkey: !lambda "return id(dimplex_pin);"
-```
+Two API actions control the request, and a third drops a leaked link:
 
-The handler first fires an event that carries only the heater address. It then waits up to 25 seconds for an armed PIN, which stays below the 30 second Security Manager Protocol (SMP) response timer. It replies only with a PIN armed in the last 3 minutes. Two API actions drive it, and a third drops a leaked link:
-
-- **`dimplex_pin_arm(address, passkey)`**: retargets the client at the heater and arms the PIN; 1000000 means "target only, the PIN follows"
-- **`dimplex_pin_clear()`**: disarms the PIN and detaches the client
+- **`dimplex_pin_arm(address, passkey)`**: retargeting or arming with `1000000` cancels the previous wait. A valid PIN for the same heater supplies the current request without cancelling it. Invalid addresses disarm and detach the responder.
+- **`dimplex_pin_clear()`**: cancels the pending reply, disarms the PIN, and detaches the client
 - **`dimplex_force_disconnect(address)`**: disconnects the heater at the controller, even when ESPHome does not track the link; see [Force-disconnect after a leaked link](#force-disconnect-after-a-leaked-link)
 
 The package sets `io_capability: keyboard_only`, `max_connections: 4` (three proxy slots plus the responder) and requires ESPHome 2026.11.0 or newer. ESP-IDF's default authentication request is already `SC_MITM_BOND`: ESP-IDF 5.5.6 sets it in `bta_dm_co_security_param_init()` (`components/bt/host/bluedroid/bta/dm/bta_dm_co.c`), and ESPHome overrides it only when `auth_req_mode` is set. The package must be merged after the stock proxy package, whose `min_version` would otherwise win. It also extends the stock `ota_esphome` with `encryption: {}`: without it, ESPHome only offers OTA encryption and accepts unauthenticated plaintext uploads, and a replaced firmware could capture every PIN. The encryption inherits the `api` key, which must therefore be in the YAML rather than provisioned by Home Assistant at runtime. Tested on 2026-11-25 on the classic ESP32 test board: an unauthenticated plaintext upload succeeded before and was refused after; an encrypted upload with the key still succeeded. [`firmware/example-bluetooth-proxy.yaml`](../../firmware/example-bluetooth-proxy.yaml) shows a complete proxy. It removes the stock proxy's password-less fallback access point and its **Factory reset** button, which Home Assistant shows as a button entity. The board files listed in the example all define that button as `factory_reset_btn`, and an Ethernet board deletes the `wifi:` block together with the access point. Both variants pass `esphome config` (ESPHome 2026.11.2, S3 and WT32-ETH01, 2026-12-05).

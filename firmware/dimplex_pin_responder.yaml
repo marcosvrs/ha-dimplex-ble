@@ -3,7 +3,6 @@
 # disarmed (docs/technical/architecture.md).
 
 esphome:
-  # First release that keeps the heater bond after a failed re-encryption.
   min_version: 2026.11.0
 
 esp32_ble:
@@ -50,6 +49,12 @@ ble_client:
     mac_address: "00:00:00:00:00:00" # set by dimplex_pin_arm
     auto_connect: false
     on_passkey_request:
+      - script.execute: dimplex_wait_for_pin
+
+script:
+  - id: dimplex_wait_for_pin
+    mode: restart
+    then:
       - homeassistant.event:
           event: esphome.dimplex_passkey_request
           data:
@@ -79,17 +84,25 @@ api:
         - lambda: |-
             uint64_t a = 0;
             if (!id(dimplex_parse_address)(address, a)) {
+              id(dimplex_wait_for_pin).stop();
               id(dimplex_pin) = 1000000;
+              id(dimplex_pin_client).set_address(0);
               ESP_LOGW("dimplex", "pin arm: bad address");
               return;
             }
-            id(dimplex_pin_client).set_address(a);
-            id(dimplex_pin) = passkey >= 0 && passkey <= 999999 ? passkey : 1000000;
+            const bool valid_pin = passkey >= 0 && passkey <= 999999;
+            const bool retarget = a != id(dimplex_pin_client).get_address();
+            // Same-target PIN delivery continues the current request. A new
+            // target-only arm starts another attempt, even for the same heater.
+            if (retarget || !valid_pin) id(dimplex_wait_for_pin).stop();
+            if (retarget) id(dimplex_pin_client).set_address(a);
+            id(dimplex_pin) = valid_pin ? passkey : 1000000;
             id(dimplex_pin_set_ms) = millis();
 
     - action: dimplex_pin_clear
       then:
         - lambda: |-
+            id(dimplex_wait_for_pin).stop();
             id(dimplex_pin) = 1000000;
             id(dimplex_pin_client).set_address(0);
 
