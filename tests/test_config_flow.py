@@ -22,6 +22,7 @@ from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant.common import MockConfigEntry
 from test_connection_mode import kinds
 
+from custom_components import dimplex_ble
 from custom_components.dimplex_ble import cloud, config_flow, responder
 from custom_components.dimplex_ble.const import (
     CONF_ADDRESS,
@@ -955,6 +956,39 @@ async def test_abandoned_reconfigure_restores_the_entry(hass, fake_bt) -> None:
 
     assert entry.state is ConfigEntryState.LOADED
     assert proxy.actions[-1] == ("dimplex_pin_clear", {})
+
+
+async def test_aborting_during_unload_still_restores_the_heater(
+    hass, fake_bt, monkeypatch
+) -> None:
+    fake_bt.add()
+    entry = make_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    entered, finish = asyncio.Event(), asyncio.Event()
+    original_unload = dimplex_ble.async_unload_entry
+
+    async def delayed_unload(hass, entry):
+        entered.set()
+        await finish.wait()
+        return await original_unload(hass, entry)
+
+    monkeypatch.setattr(dimplex_ble, "async_unload_entry", delayed_unload)
+    flow = hass.async_create_task(entry.start_reconfigure_flow(hass))
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+        (pending,) = hass.config_entries.flow.async_progress_by_handler(
+            DOMAIN, include_uninitialized=True
+        )
+        hass.config_entries.flow.async_abort(pending["flow_id"])
+    finally:
+        finish.set()
+
+    with pytest.raises(UnknownFlow):
+        await asyncio.wait_for(flow, 5)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.LOADED
 
 
 async def test_reconfigure_releases_the_link_before_listing_proxies(

@@ -26,6 +26,8 @@ ENVIRONMENT = {
     "TEMP",
     "TMP",
     "PYTHONHASHSEED",
+    # Bound local mutmut workers if needed; the value is part of the proof key.
+    "PYTHON_CPU_COUNT",
     "PYTHONNOUSERSITE",
     "TZ",
     "SSL_CERT_FILE",
