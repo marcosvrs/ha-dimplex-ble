@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -21,7 +21,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from test_connection_mode import make_entry, setup
 from test_entities import ADDRESS, PROXY, make_coordinator, snapshot
 
-from custom_components.dimplex_ble import coordinator as coordinator_module
+from custom_components.dimplex_ble import link as link_module
 from custom_components.dimplex_ble.climate import (
     AUTO_PRESETS,
     HEAT_PRESETS,
@@ -31,6 +31,7 @@ from custom_components.dimplex_ble.const import (
     CONF_ADDRESS,
     CONF_BOOST_MINUTES,
     CONF_PROXY_SOURCE,
+    CONF_SYNC_CLOCK,
     DOMAIN,
 )
 from custom_components.dimplex_ble.errors import HeaterUnavailableError
@@ -38,10 +39,13 @@ from custom_components.dimplex_ble.protocol import (
     AWAY_MODE,
     BOOST_REMAINING,
     BOOST_TEMPERATURE,
+    CLOCK,
     HEATING_MODE,
     SETPOINT,
     DimplexProtocolError,
+    encode_away_mode,
     encode_boost_minutes,
+    encode_clock,
     parse_snapshot,
 )
 
@@ -76,8 +80,10 @@ def test_snapshot_reads_boost(remaining, temperature, expected) -> None:
     assert (snapshot.boost_minutes_left, snapshot.boost_temperature_c) == expected
 
 
-def heater(proxy: FakeProxy, mode: bytes, boost_temperature: bytes = b"\x16\x00"):
-    """Give the fake heater Boost and the AM2086 Boost behaviour."""
+def heater(
+    proxy: FakeProxy, mode: bytes, boost_temperature: bytes = b"\x16\x00"
+) -> FakeProxy:
+    """Keep live register reads in sync with commands this fake applies."""
     for address in (BOOST_REMAINING, BOOST_TEMPERATURE):
         proxy.services.add(address)
     proxy.values[BOOST_REMAINING] = b"\x00\x00"
@@ -97,7 +103,7 @@ def heater(proxy: FakeProxy, mode: bytes, boost_temperature: bytes = b"\x16\x00"
         elif address == BOOST_REMAINING:
             values[BOOST_REMAINING] = payload
             values[HEATING_MODE] = before["mode"]
-        elif address in (SETPOINT, HEATING_MODE):
+        elif address in (AWAY_MODE, BOOST_TEMPERATURE, SETPOINT, HEATING_MODE):
             values[address] = payload
 
     proxy.on_write = on_write
@@ -108,13 +114,27 @@ def writes(proxy: FakeProxy) -> list[tuple[str, bytes]]:
     return [
         (e[1][4:8], e[2])
         for e in proxy.events
-        if e[0] == "write" and e[1][4:8] in ("1027", "1023", "1001")
+        if e[0] == "write" and e[1][4:8] in ("1027", "1023", "1001", "102a")
     ]
+
+
+@pytest.fixture
+def away_now(hass, freezer) -> datetime:
+    freezer.move_to("2026-11-25T12:15:20+00:00")
+    return dt_util.now()
+
+
+def allow_away(proxy: FakeProxy, now: datetime) -> None:
+    """Expose valid Away and RTC records independently of the HA snapshot."""
+    proxy.services.add(AWAY_MODE)
+    proxy.services.add(CLOCK)
+    proxy.values[AWAY_MODE] = encode_away_mode(False, now, 12)
+    proxy.values[CLOCK] = encode_clock(now)
 
 
 @pytest.fixture(autouse=True)
 def no_settle(monkeypatch) -> None:
-    monkeypatch.setattr(coordinator_module, "BOOST_END_SETTLE_S", 0)
+    monkeypatch.setattr(link_module, "BOOST_STOP_SETTLE_S", 0)
 
 
 # --- The writes, over the real link and coordinator -------------------------
@@ -148,13 +168,15 @@ async def test_start_writes_minutes_then_the_setpoint_in_one_link(
         for e in proxy.events
         if e[0] in ("read", "write") and e[1][4:8] in ("1017", "1027", "1023")
     ]
+    first_write = transaction.index(("write", "1027"))
+    assert ("read", "1027") in transaction[:first_write]
     if ceiling is not None:
-        assert transaction[:4] == [
-            ("read", "1017"),
-            ("write", "1027"),
-            ("read", "1027"),
-            ("write", "1023"),
-        ]
+        assert ("read", "1017") in transaction[:first_write]
+    assert transaction[first_write : first_write + 3] == [
+        ("write", "1027"),
+        ("read", "1027"),
+        ("write", "1023"),
+    ]
 
     assert writes(proxy) == [
         ("1027", expected.to_bytes(2, "little")),
@@ -190,9 +212,53 @@ async def test_start_above_the_heater_limit_never_writes(hass, fake_bt) -> None:
     assert 60 not in reported
 
 
-async def test_acknowledged_but_ignored_countdown_never_writes_target(hass, fake_bt):
+async def test_direct_start_with_zero_minutes_does_not_stop_boost(hass, fake_bt):
     proxy = heater(fake_bt.add(), FROST)
-    proxy.on_write = lambda *_: None  # ATT acceptance without applying Boost.
+    proxy.values[BOOST_REMAINING] = encode_boost_minutes(30)
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.events.clear()
+
+    with pytest.raises(DimplexProtocolError, match="Boost lasts 1 to 240 minutes"):
+        await coordinator.link.async_start_boost(0, 22, lambda _: None)
+
+    assert not [event for event in proxy.events if event[0] == "write"]
+    assert proxy.values[BOOST_REMAINING] == encode_boost_minutes(30)
+
+
+@pytest.mark.parametrize("unreadable", [False, True], ids=["truncated", "read-refused"])
+async def test_unknown_pre_write_countdown_never_writes_boost(
+    hass, fake_bt, unreadable
+):
+    proxy = heater(fake_bt.add(), FROST)
+    coordinator = await setup(hass, make_entry(hass))
+    if unreadable:
+        proxy.fail_read(BOOST_REMAINING, gatt_failure(2))
+    else:
+        proxy.values[BOOST_REMAINING] = b"\xff"
+    proxy.events.clear()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.async_start_boost(30, 22)
+
+    assert err.value.translation_key == "boost_not_started"
+    assert writes(proxy) == []
+
+
+@pytest.mark.parametrize(
+    ("old_minutes", "readback"), [(0, 0), (18, 18), (30, 30), (31, 30)]
+)
+async def test_acknowledged_but_ignored_countdown_never_writes_target(
+    hass, fake_bt, old_minutes, readback
+) -> None:
+    proxy = heater(fake_bt.add(), FROST)
+    proxy.values[BOOST_REMAINING] = encode_boost_minutes(old_minutes)
+
+    def ignore_boost_write(address, _payload):
+        if address == BOOST_REMAINING:
+            # The old countdown may tick down while the heater ignores the write.
+            proxy.values[address] = encode_boost_minutes(readback)
+
+    proxy.on_write = ignore_boost_write
     coordinator = await setup(hass, make_entry(hass))
     proxy.events.clear()
 
@@ -202,7 +268,28 @@ async def test_acknowledged_but_ignored_countdown_never_writes_target(hass, fake
     assert err.value.translation_key == "boost_not_started"
     assert err.value.translation_domain == DOMAIN
     assert writes(proxy) == [("1027", b"\x1e\x00")]
-    assert coordinator.data.boost_minutes_left == 0
+    assert coordinator.data.boost_minutes_left == readback
+
+
+@pytest.mark.parametrize("readback", [29, 30])
+async def test_start_replaces_an_existing_countdown(hass, fake_bt, readback) -> None:
+    proxy = heater(fake_bt.add(), FROST)
+    proxy.values[BOOST_REMAINING] = encode_boost_minutes(18)
+    apply = proxy.on_write
+
+    def on_write(address, payload) -> None:
+        apply(address, payload)
+        if address == BOOST_REMAINING:
+            proxy.values[address] = encode_boost_minutes(readback)
+
+    proxy.on_write = on_write
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.events.clear()
+
+    await coordinator.async_start_boost(30, 22)
+
+    assert writes(proxy) == [("1027", b"\x1e\x00"), ("1023", b"\x16\x00")]
+    assert coordinator.data.boost_minutes_left == readback
 
 
 async def test_unreadable_live_ceiling_reports_the_boost_operation(hass, fake_bt):
@@ -214,7 +301,7 @@ async def test_unreadable_live_ceiling_reports_the_boost_operation(hass, fake_bt
     proxy.events.clear()
 
     with pytest.raises(HeaterUnavailableError, match="^GATT start boost failed$"):
-        await coordinator.link.async_start_boost(30, 22, lambda: None)
+        await coordinator.link.async_start_boost(30, 22, lambda _: None)
 
     assert writes(proxy) == []
 
@@ -233,6 +320,32 @@ async def test_a_mode_write_ends_boost_first_and_reads_the_result(
     assert writes(proxy) == [("1027", b"\x00\x00"), ("1001", bytes((2, 0, 0, 0, 0, 0)))]
     assert coordinator.data.boost_minutes_left == 0
     assert coordinator.data.operating_mode_hex == "020000000000"
+
+
+async def test_acknowledged_but_ignored_cancel_does_not_confirm_zero(
+    hass, fake_bt
+) -> None:
+    proxy = heater(fake_bt.add(), USER_TIMER)
+    coordinator = await setup(hass, make_entry(hass))
+    await coordinator.async_start_boost(30, 22)
+    proxy.on_write = lambda *_: None  # The countdown survives the cancel ACK.
+    proxy.events.clear()
+    reported = []
+    remove_listener = coordinator.async_add_listener(
+        lambda: reported.append(coordinator.data.boost_minutes_left)
+    )
+
+    try:
+        with pytest.raises(ServiceValidationError) as err:
+            await coordinator.async_set_heating_mode(bytes((2, 0, 0, 0, 0, 0)))
+    finally:
+        remove_listener()
+
+    assert err.value.translation_key == "boost_not_stopped"
+    assert err.value.translation_domain == DOMAIN
+    assert writes(proxy) == [("1027", b"\x00\x00")]
+    assert 0 not in reported
+    assert coordinator.data.boost_minutes_left == 30
 
 
 # --- The climate entity -------------------------------------------------------
@@ -407,15 +520,16 @@ async def test_away_started_meanwhile_stops_a_pending_boost(hass, fake_bt) -> No
     assert writes(proxy) == []
 
 
-async def test_entering_away_ends_a_running_boost_first(hass, fake_bt) -> None:
+async def test_entering_away_ends_a_running_boost_first(
+    hass, fake_bt, away_now
+) -> None:
     proxy = heater(fake_bt.add(), FROST)
-    proxy.services.add(AWAY_MODE)
-    proxy.values[AWAY_MODE] = bytes(8)
+    allow_away(proxy, away_now)
     coordinator = await setup(hass, make_entry(hass))
     await coordinator.async_start_boost(30, 22)
     proxy.events.clear()
 
-    await coordinator.async_set_away_mode(until=dt_util.now() + timedelta(hours=13))
+    await coordinator.async_set_away_mode(until=away_now + timedelta(hours=13))
 
     boost_and_away = [
         (e[1][4:8], e[2][:1])
@@ -425,16 +539,61 @@ async def test_entering_away_ends_a_running_boost_first(hass, fake_bt) -> None:
     assert boost_and_away == [("1027", b"\x00"), ("102a", b"\x01")]
 
 
-async def test_entering_away_without_boost_writes_only_away(hass, fake_bt) -> None:
+async def test_entering_away_without_boost_writes_only_away(
+    hass, fake_bt, away_now
+) -> None:
     proxy = heater(fake_bt.add(), FROST)
-    proxy.services.add(AWAY_MODE)
-    proxy.values[AWAY_MODE] = bytes(8)
+    allow_away(proxy, away_now)
     coordinator = await setup(hass, make_entry(hass))
     proxy.events.clear()
 
-    await coordinator.async_set_away_mode(until=dt_util.now() + timedelta(hours=13))
+    until = away_now + timedelta(hours=13)
+    await coordinator.async_set_away_mode(until=until)
 
-    assert "1027" not in [e[1][4:8] for e in proxy.events if e[0] == "write"]
+    assert [address for address, _ in writes(proxy)] == ["102a"]
+    assert coordinator.data.away_active is True
+    assert coordinator.data.away_until == until.replace(second=0, tzinfo=None)
+
+
+@pytest.mark.parametrize("active", [False, True])
+async def test_away_ack_requires_matching_active_readback(
+    hass, fake_bt, away_now, active
+) -> None:
+    proxy = heater(fake_bt.add(), FROST)
+    allow_away(proxy, away_now)
+    coordinator = await setup(hass, make_entry(hass))
+    until = away_now + timedelta(hours=1)
+    wrong_minute = (until - timedelta(minutes=1)).replace(second=0, tzinfo=None)
+
+    def on_write(address, payload) -> None:
+        if address == AWAY_MODE and active:
+            # The heater returns active, but for the wrong minute.
+            proxy.values[address] = encode_away_mode(True, wrong_minute, payload[-1])
+        # Otherwise ACK without changing the prior record.
+
+    proxy.on_write = on_write
+    proxy.events.clear()
+    reported = []
+    remove_listener = coordinator.async_add_listener(
+        lambda: reported.append(
+            (coordinator.data.away_active, coordinator.data.away_until)
+        )
+    )
+
+    try:
+        with pytest.raises(ServiceValidationError) as err:
+            await coordinator.async_set_away_mode(until=until)
+    finally:
+        remove_listener()
+
+    assert err.value.translation_key == "away_not_confirmed"
+    assert err.value.translation_domain == DOMAIN
+    assert [address for address, _ in writes(proxy)] == ["102a"]
+    reported.append((coordinator.data.away_active, coordinator.data.away_until))
+    assert all(
+        not is_active or (active and minute == wrong_minute)
+        for is_active, minute in reported
+    )
 
 
 async def test_boost_is_recorded_before_the_away_lock_is_released(
@@ -475,21 +634,102 @@ async def test_written_state_reaches_entities_before_the_poll(hass, fake_bt) -> 
     assert updates
 
 
-async def test_a_refused_away_request_keeps_boost_running(hass, fake_bt) -> None:
-    """Architecture review round 5: validate the return time before ending Boost."""
+@pytest.mark.parametrize(
+    "deadline",
+    [
+        timedelta(hours=-1),
+        timedelta(seconds=20),
+        datetime(2256, 1, 1),
+        datetime.max.replace(tzinfo=timezone(timedelta(hours=-5))),
+    ],
+    ids=["past", "current-wire-minute", "unencodable-year", "local-time-overflow"],
+)
+async def test_a_refused_away_request_keeps_boost_running(
+    hass, fake_bt, away_now, deadline
+) -> None:
+    """Validate the encoded return time before ending Boost."""
     proxy = heater(fake_bt.add(), FROST)
-    proxy.services.add(AWAY_MODE)
-    proxy.values[AWAY_MODE] = bytes(8)
+    allow_away(proxy, away_now)
     coordinator = await setup(hass, make_entry(hass))
     await coordinator.async_start_boost(30, 22)
     proxy.events.clear()
+    until = away_now + deadline if isinstance(deadline, timedelta) else deadline
 
     with pytest.raises(ServiceValidationError) as err:
-        await coordinator.async_set_away_mode(until=dt_util.now() - timedelta(hours=1))
+        await coordinator.async_set_away_mode(until=until)
 
     assert err.value.translation_key == "invalid_away_until"
     assert [e for e in proxy.events if e[0] == "write"] == []
     assert coordinator.data.boost_minutes_left == 30
+
+
+async def test_away_checks_fresh_heater_clock_before_ending_boost(
+    hass, fake_bt, away_now
+) -> None:
+    add_settings(hass, **{CONF_SYNC_CLOCK: False})
+    proxy = heater(fake_bt.add(), FROST)
+    allow_away(proxy, away_now)
+    coordinator = await setup(hass, make_entry(hass))
+    await coordinator.async_start_boost(30, 22)
+    until = away_now + timedelta(minutes=2)
+    # Changed since setup: the deadline is in the heater's current minute.
+    proxy.values[CLOCK] = encode_clock(until)
+    proxy.events.clear()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.async_set_away_mode(until=until)
+
+    assert err.value.translation_key == "invalid_away_until"
+    assert any(e[0] == "read" and e[1][4:8] == "0006" for e in proxy.events)
+    assert not [e for e in proxy.events if e[0] == "write"]
+    assert coordinator.data.boost_minutes_left == 30
+
+
+@pytest.mark.parametrize(
+    ("address", "error"),
+    [(CLOCK, "away_clock_unavailable"), (BOOST_REMAINING, "boost_state_unavailable")],
+)
+async def test_away_does_not_write_when_a_required_read_is_invalid(
+    hass, fake_bt, away_now, address, error
+) -> None:
+    proxy = heater(fake_bt.add(), FROST)
+    allow_away(proxy, away_now)
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.values[address] = b"\xff"
+    proxy.events.clear()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.async_set_away_mode(until=away_now + timedelta(hours=1))
+
+    assert err.value.translation_key == error
+    assert not [e for e in proxy.events if e[0] == "write"]
+
+
+async def test_away_rechecks_the_heater_clock_after_stopping_boost(
+    hass, fake_bt, away_now
+) -> None:
+    add_settings(hass, **{CONF_SYNC_CLOCK: False})
+    proxy = heater(fake_bt.add(), FROST)
+    allow_away(proxy, away_now)
+    coordinator = await setup(hass, make_entry(hass))
+    await coordinator.async_start_boost(30, 22)
+    until = away_now + timedelta(minutes=1)
+    apply = proxy.on_write
+
+    def on_write(address, payload) -> None:
+        apply(address, payload)
+        if address == BOOST_REMAINING and payload == b"\x00\x00":
+            proxy.values[CLOCK] = encode_clock(until)
+
+    proxy.on_write = on_write
+    proxy.events.clear()
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.async_set_away_mode(until=until)
+
+    assert err.value.translation_key == "invalid_away_until"
+    assert writes(proxy) == [("1027", b"\x00\x00")]
+    assert coordinator.data.away_active is False
 
 
 async def test_a_boost_snapshot_keeps_the_programme_auto_resumes(hass) -> None:

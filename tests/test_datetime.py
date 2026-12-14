@@ -9,6 +9,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry
+from test_entities import snapshot
 
 from custom_components.dimplex_ble.const import CONF_ADDRESS, CONF_PROXY_SOURCE, DOMAIN
 from custom_components.dimplex_ble.coordinator import DimplexCoordinator
@@ -19,44 +20,17 @@ ADDRESS = "AA:BB:CC:DD:EE:20"
 PROXY = "esphome-proxy"
 
 
-def _link(client):
-    """Link fake that records writes/reads on a client-shaped mock."""
-
-    async def async_write(address, payload):
-        await client.async_write_raw(*address, payload)
-
-    async def async_read(address):
-        return await client.async_read_raw(*address)
-
-    async def async_write_many(writes):
-        for address, payload in writes:
-            await client.async_write_raw(*address, payload)
-
-    async def async_read_then_write(address, build, *, read_back=False):
-        read = getattr(client, "async_read_raw", None)
-        payload = build(await read(*address) if read is not None else None)
-        await client.async_write_raw(*address, payload)
-        return payload
-
-    return SimpleNamespace(
-        address=ADDRESS,
-        source=PROXY,
-        async_write=async_write,
-        async_read=async_read,
-        async_write_many=async_write_many,
-        async_read_then_write=async_read_then_write,
+def make_coordinator(hass, *, away_until=None, start_away=None, away_active=True):
+    link = SimpleNamespace(
+        address=ADDRESS, source=PROXY, async_start_away=start_away or AsyncMock()
     )
-
-
-def make_coordinator(hass, *, away_until=None, client=None, away_active=True):
-    client = client or SimpleNamespace(address=ADDRESS, async_write_raw=AsyncMock())
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Dimplex Heater 1",
         data={CONF_ADDRESS: ADDRESS, CONF_PROXY_SOURCE: PROXY},
     )
-    coordinator = DimplexCoordinator(hass, entry, _link(client))
-    coordinator.data = SimpleNamespace(
+    coordinator = DimplexCoordinator(hass, entry, link)
+    coordinator.data = snapshot(
         away_active=away_active,
         away_until=away_until,
         away_target_temperature_c=7,
@@ -104,30 +78,16 @@ def test_given_no_heater_snapshot_when_away_datetime_is_read_then_it_is_unavaila
 async def test_given_future_return_time_when_user_sets_it_then_away_is_activated(
     hass,
 ) -> None:
-    client = SimpleNamespace(
-        address=ADDRESS,
-        async_write_raw=AsyncMock(return_value=b"\x01"),
-    )
-    coordinator = make_coordinator(hass, client=client)
     value = (dt_util.now() + timedelta(days=2)).replace(second=0, microsecond=0)
+    deadline = value.replace(tzinfo=None)
+    start_away = AsyncMock(return_value=(deadline, 7))
+    coordinator = make_coordinator(hass, start_away=start_away, away_active=False)
+    entity = DimplexAwayUntil(coordinator)
 
-    await DimplexAwayUntil(coordinator).async_set_value(value)
+    await entity.async_set_value(value)
 
-    assert client.async_write_raw.await_args.args == (
-        0,
-        0x102A,
-        bytes(
-            (
-                1,
-                value.year - 2000,
-                value.month,
-                value.day,
-                value.minute,
-                value.hour,
-                7,
-            )
-        ),
-    )
+    assert start_away.await_args.args == (deadline, 7)
+    assert entity.native_value == value
     coordinator.async_request_refresh.assert_awaited_once()
 
 
@@ -146,11 +106,9 @@ async def test_given_connection_failure_when_user_sets_return_time_then_error_is
     hass,
 ) -> None:
     failure = HeaterUnavailableError("offline")
-    client = SimpleNamespace(
-        address=ADDRESS,
-        async_write_raw=AsyncMock(side_effect=failure),
+    entity = DimplexAwayUntil(
+        make_coordinator(hass, start_away=AsyncMock(side_effect=failure))
     )
-    entity = DimplexAwayUntil(make_coordinator(hass, client=client))
     value = (dt_util.now() + timedelta(days=2)).replace(second=0, microsecond=0)
 
     with pytest.raises(HomeAssistantError) as err:

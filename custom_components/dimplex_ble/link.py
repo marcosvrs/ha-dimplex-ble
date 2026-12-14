@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, NotRequired, TypedDict
 
 from bleak.backends.characteristic import BleakGATTCharacteristic
@@ -30,6 +31,7 @@ from .const import DOMAIN, PROXY_LINKS
 from .errors import (
     BoostNotStartedError,
     CharacteristicError,
+    CommandCheckError,
     HeaterNotSeenError,
     HeaterUnavailableError,
     ProxyUnavailableError,
@@ -40,6 +42,9 @@ from .errors import (
     pair_error_code,
 )
 from .protocol import (
+    AWAY_MODE,
+    AWAY_TEMPERATURE_MAX_C,
+    AWAY_TEMPERATURE_MIN_C,
     BOOST_REMAINING,
     CLOCK,
     MAX_BOOST_DURATION,
@@ -53,17 +58,20 @@ from .protocol import (
     SNAPSHOT_FIELDS,
     TRAC,
     UI_VERSION,
+    DimplexProtocolError,
     GattAddress,
     HeaterSnapshot,
     SchedulePeriod,
     UnconfirmedSchedule,
+    encode_away_mode,
     encode_boost_minutes,
     encode_clock,
     encode_schedule_request,
     encode_setpoint,
     gatt_uuid_candidates,
+    parse_away_mode,
     parse_boost_minutes,
-    parse_clock,
+    parse_clock_record,
     parse_max_boost_minutes,
     parse_schedule_day,
     parse_setpoint_range,
@@ -76,7 +84,11 @@ from .protocol import (
 # took 24.8 s (proxy-capacity-benchmark.md).
 CONNECT_TIMEOUT = 25.0
 OTA_SUBSCRIBE_WAIT_S = 2.0
+BOOST_STOP_SETTLE_S = 1.5
 _GATT_ERRORS = (BleakError, TimeoutError, OSError)
+_ATT_SECURITY_ERRORS = frozenset({0x05, 0x08, 0x0C, 0x0F})
+# ATT Read Not Permitted, Request Not Supported, and Attribute Not Found.
+_ATT_READ_REFUSALS = frozenset({0x02, 0x06, 0x0A})
 # Quiet time a heater needs after a link ends before it accepts a new one.
 # Evidence: reconnecting 20-23 ms after a disconnect made the heater accept and
 # then drop the link within ~7 ms (HCI 0x13) or answer "Invalid handle"
@@ -254,20 +266,14 @@ async def _await_to_end(task: asyncio.Task[Any]) -> None:
 def _find_characteristic(
     client: BaseBleakClient, address: GattAddress
 ) -> BleakGATTCharacteristic | None:
-    """Find one mapped characteristic across SIG and Dimplex UUID forms."""
+    """Find a mapped characteristic across observed UUID forms."""
     services = client.services
     if services is None:
         return None
-    candidates = gatt_uuid_candidates(*address)
-    for service_id, characteristic_id in candidates:
+    for service_id, characteristic_id in gatt_uuid_candidates(*address):
         service = services.get_service(service_id)
         if service is not None:
             characteristic = service.get_characteristic(characteristic_id)
-            if characteristic is not None:
-                return characteristic
-    if address[0] == 0:
-        for service in services:
-            characteristic = service.get_characteristic(candidates[0][1])
             if characteristic is not None:
                 return characteristic
     return None
@@ -289,14 +295,30 @@ def _selector_characteristic(
 
 
 async def _read_optional(client: BaseBleakClient, address: GattAddress) -> bytes | None:
-    """Read a present, readable characteristic; omit unsupported fields."""
+    """Read an optional field; omit only a recognized refusal on a live link."""
     characteristic = _find_characteristic(client, address)
     if characteristic is None or "read" not in characteristic.properties:
         return None
-    return bytes(await client.read_gatt_char(characteristic))
+    try:
+        return bytes(await client.read_gatt_char(characteristic))
+    except BleakError as err:
+        if client.is_connected and att_error_code(err) in _ATT_READ_REFUSALS:
+            return None
+        raise
 
 
-async def _write(client: BaseBleakClient, address: GattAddress, payload: bytes) -> None:
+def _is_local_slow_read_error(client: BaseBleakClient, err: BleakError) -> bool:
+    """Keep earlier results for a connected slow read, but not a security failure."""
+    return client.is_connected and att_error_code(err) not in _ATT_SECURITY_ERRORS
+
+
+async def _write(
+    client: BaseBleakClient,
+    address: GattAddress,
+    payload: bytes,
+    *,
+    on_write: Callable[[], None] | None = None,
+) -> None:
     """Write one present, writable characteristic."""
     characteristic = _find_characteristic(client, address)
     if characteristic is None:
@@ -304,9 +326,33 @@ async def _write(client: BaseBleakClient, address: GattAddress, payload: bytes) 
     properties = characteristic.properties
     if "write" not in properties and "write-without-response" not in properties:
         raise CharacteristicError("Characteristic is not writable")
+    if on_write is not None:
+        on_write()
     await client.write_gatt_char(
         characteristic, payload, response="write" in properties
     )
+
+
+async def _check_away_deadline(client: BaseBleakClient, until: datetime) -> None:
+    """Compare the encoded deadline to freshly sampled heater and host minutes."""
+    clock = parse_clock_record(await _read_optional(client, CLOCK))
+    if clock is None:
+        raise CommandCheckError("away_clock_unavailable")
+    heater_minute, _ = clock
+    host_minute = dt_util.now().replace(second=0, microsecond=0, tzinfo=None)
+    if until <= max(heater_minute, host_minute):
+        raise CommandCheckError("invalid_away_until")
+
+
+async def _stop_boost(
+    client: BaseBleakClient, *, on_write: Callable[[], None] | None = None
+) -> None:
+    """Write zero and confirm the countdown after the heater's settle interval."""
+    await _write(client, BOOST_REMAINING, encode_boost_minutes(0), on_write=on_write)
+    await _sleep(BOOST_STOP_SETTLE_S)
+    remaining = parse_boost_minutes(await _read_optional(client, BOOST_REMAINING))
+    if remaining != 0:
+        raise CommandCheckError("boost_not_stopped")
 
 
 async def _read_selector(
@@ -371,8 +417,8 @@ async def _read_schedules(
     for programme, day in pairs:
         try:
             periods = await _read_schedule_day(client, programme, day)
-        except _GATT_ERRORS:
-            if not client.is_connected:
+        except BleakError as err:
+            if not _is_local_slow_read_error(client, err):
                 raise
             # A connected selector failure is local to this day; keep earlier
             # results and continue trying the remaining selectors.
@@ -458,7 +504,7 @@ class HeaterLink:
         self.source = source
         self._passkey = int(passkey) if passkey else None
         self.sync_clock = sync_clock
-        # Heater clock minus local time (s) at the last check, for diagnostics.
+        # Heater clock minus host local minute (s), from the last valid RTC read.
         self.clock_offset_s: float | None = None
         self._clock_due = False
         self._params_due = False
@@ -522,14 +568,14 @@ class HeaterLink:
             try:
                 for address in settings:
                     values[address] = await _read_optional(client, address)
-            except _GATT_ERRORS as err:
-                if not client.is_connected:
+            except BleakError as err:
+                if not _is_local_slow_read_error(client, err):
                     raise
                 self._log_read_failure("settings", err)
             try:
                 schedules = await _read_schedules(client, programmes)
-            except _GATT_ERRORS as err:
-                if not client.is_connected:
+            except BleakError as err:
+                if not _is_local_slow_read_error(client, err):
                     raise
                 self._log_read_failure("schedules", err)
         _LOGGER.debug(
@@ -574,9 +620,11 @@ class HeaterLink:
         _LOGGER.debug("GATT %s %s ok", self.address, op)  # pragma: no mutate
 
     async def async_start_boost(
-        self, minutes: int, temperature_c: int, on_accepted: Callable[[], None]
+        self, minutes: int, temperature_c: int, on_accepted: Callable[[int], None]
     ) -> int | None:
-        """Check the live ceiling, then show and write Boost, or return the limit."""
+        """Verify a new countdown before writing its target, or return the limit."""
+        if minutes == 0:
+            raise DimplexProtocolError("Boost lasts 1 to 240 minutes")
         duration = encode_boost_minutes(minutes)
         target = encode_setpoint(temperature_c)
         async with self._operation("start boost") as client:
@@ -585,15 +633,77 @@ class HeaterLink:
             )
             if limit is not None and minutes > limit:
                 return limit
+            prior = parse_boost_minutes(await _read_optional(client, BOOST_REMAINING))
+            if prior is None:
+                raise BoostNotStartedError
             await _write(client, BOOST_REMAINING, duration)
             remaining = parse_boost_minutes(
                 await _read_optional(client, BOOST_REMAINING)
             )
-            if not remaining:
+            # A matching count proves nothing if the old countdown could have
+            # produced it without accepting the write.
+            if (
+                not remaining
+                or remaining not in (minutes, minutes - 1)
+                or remaining in (prior, prior - 1)
+            ):
                 raise BoostNotStartedError
-            on_accepted()
+            on_accepted(remaining)
             await _write(client, SETPOINT, target)
         return None
+
+    async def async_end_boost(self) -> None:
+        """Stop Boost and verify a zero countdown on the same connection."""
+        async with self._operation("end boost") as client:
+            await _stop_boost(client)
+
+    async def async_start_away(
+        self,
+        until: datetime,
+        fallback_target: int,
+        *,
+        on_boost_stop: Callable[[], None],
+    ) -> tuple[datetime, int]:
+        """Validate the deadline before changing modes, then confirm Away."""
+        # A routine clock sync would mutate the heater before these checks.
+        async with self._operation("start away", check_clock=False) as client:
+            current = parse_away_mode(await _read_optional(client, AWAY_MODE))
+            target = fallback_target
+            if (
+                current is not None
+                and AWAY_TEMPERATURE_MIN_C <= current[2] <= AWAY_TEMPERATURE_MAX_C
+            ):
+                target = current[2]
+            payload = encode_away_mode(True, until, target)
+
+            remaining = 0
+            if _find_characteristic(client, BOOST_REMAINING) is not None:
+                count = parse_boost_minutes(
+                    await _read_optional(client, BOOST_REMAINING)
+                )
+                if count is None:
+                    raise CommandCheckError("boost_state_unavailable")
+                remaining = count
+            await _check_away_deadline(client, until)
+            if remaining:
+                await _stop_boost(client, on_write=on_boost_stop)
+                await _check_away_deadline(client, until)
+
+            await _write(client, AWAY_MODE, payload)
+            raw = await _read_optional(client, AWAY_MODE)
+            confirmed = parse_away_mode(raw)
+            if raw is None or raw[:1] != b"\x01" or confirmed is None:
+                raise CommandCheckError("away_not_confirmed")
+            _, effective_until, effective_target = confirmed
+            if (
+                effective_until is None
+                or effective_until != until
+                or not (
+                    AWAY_TEMPERATURE_MIN_C <= effective_target <= AWAY_TEMPERATURE_MAX_C
+                )
+            ):
+                raise CommandCheckError("away_not_confirmed")
+            return effective_until, effective_target
 
     async def async_save_schedules(
         self,
@@ -858,35 +968,48 @@ class HeaterLink:
             # pragma: no mutate end
 
     async def _check_clock(self, client: BaseBleakClient) -> None:
-        """Read the heater clock; set it when it is more than 60 s off.
-
-        ConfigR does the same once per connection (whole minutes, no readback).
-        A failure here never fails the operation it precedes.
-        """
-        now = dt_util.now()
+        """Check the RTC and, when enabled, verify any time or DST correction."""
         try:
-            heater = parse_clock(await _read_optional(client, CLOCK))
-            if heater is None:
+            record = parse_clock_record(await _read_optional(client, CLOCK))
+            if record is None:
                 _LOGGER.debug("CLOCK %s unreadable", self.address)
                 return
+            heater_minute, heater_dst = record
+            now = dt_util.now()
             local = now.replace(second=0, microsecond=0, tzinfo=None)
-            self.clock_offset_s = (heater - local).total_seconds()
-            if abs(self.clock_offset_s) <= 60 or not self.sync_clock:
+            offset = (heater_minute - local).total_seconds()
+            self.clock_offset_s = offset
+            if not self.sync_clock:
+                return
+            local_dst = bool(now.dst())
+            if abs(offset) <= 60 and heater_dst == local_dst:
                 return
             await _write(client, CLOCK, encode_clock(now))
-        except _GATT_ERRORS as err:
+            confirmed = parse_clock_record(await _read_optional(client, CLOCK))
+        except (*_GATT_ERRORS, CharacteristicError, DimplexProtocolError) as err:
             # pragma: no mutate start
             _LOGGER.debug(
                 "CLOCK %s check failed %s: %s", self.address, type(err).__name__, err
             )
             # pragma: no mutate end
             return
+        if confirmed is None:
+            # No new measurement: keep the pre-write offset.
+            _LOGGER.debug("CLOCK %s readback unreadable", self.address)
+            return
+        heater_minute, heater_dst = confirmed
+        readback_local = dt_util.now().replace(second=0, microsecond=0, tzinfo=None)
+        self.clock_offset_s = (heater_minute - readback_local).total_seconds()
+        # Both clocks can tick into the next minute while the write is confirmed.
+        rolled_over = heater_minute == readback_local == local + timedelta(minutes=1)
+        if heater_dst != local_dst or (heater_minute != local and not rolled_over):
+            _LOGGER.debug("CLOCK %s readback did not confirm the write", self.address)
+            return
         _LOGGER.info(
             "Set the clock of %s; it was %+d min off",
             self.address,
-            round(self.clock_offset_s / 60),
+            round(offset / 60),
         )
-        self.clock_offset_s = 0.0
 
     async def _ensure_link(
         self, passkey: int | None, *, fresh: bool

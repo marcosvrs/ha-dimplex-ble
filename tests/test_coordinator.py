@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fakes.heater import FakeHeater
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     HomeAssistantError,
@@ -15,7 +17,9 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant.common import MockConfigEntry
+from steps import given_paired_heater, given_proxy, when_service
 from test_entities import snapshot
 
 from custom_components.dimplex_ble import coordinator as coordinator_module
@@ -31,6 +35,7 @@ from custom_components.dimplex_ble.errors import (
 )
 from custom_components.dimplex_ble.link import SchedulePoll
 from custom_components.dimplex_ble.protocol import (
+    ADVANCE_HEATING,
     AWAY_MODE,
     BOOST_REMAINING,
     GDID,
@@ -47,7 +52,9 @@ from custom_components.dimplex_ble.protocol import (
     encode_boost_minutes,
     encode_schedule_day,
     encode_setpoint,
+    parse_snapshot,
 )
+from custom_components.dimplex_ble.switch import DimplexAdvanceSwitch
 
 ADDRESS = "AA:BB:CC:DD:EE:20"
 PROXY = "esphome-proxy"
@@ -78,6 +85,8 @@ class FakeLink:
         self.error: Exception | None = None
         self.snapshot_calls: list[tuple] = []
         self.writes: list[tuple] = []
+        self.boost_running = False
+        self.boost_readback_minutes: int | None = None
         self.read_value: bytes | None = None
         self.keeps_writes = True
         self.save = AsyncMock()
@@ -99,13 +108,28 @@ class FakeLink:
         self.writes.append(tuple(writes))
 
     async def async_start_boost(self, minutes, temperature_c, on_accepted):
-        on_accepted()
+        on_accepted(
+            self.boost_readback_minutes
+            if self.boost_readback_minutes is not None
+            else minutes
+        )
         await self.async_write_many(
             (
                 (BOOST_REMAINING, encode_boost_minutes(minutes)),
                 (SETPOINT, encode_setpoint(temperature_c)),
             )
         )
+
+    async def async_end_boost(self):
+        self.writes.append((BOOST_REMAINING, encode_boost_minutes(0)))
+        self.boost_running = False
+
+    async def async_start_away(self, until, fallback_target, *, on_boost_stop):
+        if self.boost_running:
+            on_boost_stop()
+            await self.async_end_boost()
+        self.writes.append((AWAY_MODE, encode_away_mode(True, until, fallback_target)))
+        return until, fallback_target
 
     async def async_read_then_write(self, address, build, *, read_back=False):
         payload = build(self.read_value)
@@ -137,11 +161,6 @@ def make(hass, data=None) -> tuple[DimplexCoordinator, FakeLink]:
 def domain_error(err: pytest.ExceptionInfo, key: str) -> None:
     assert err.value.translation_domain == DOMAIN
     assert err.value.translation_key == key
-
-
-@pytest.fixture(autouse=True)
-def no_boost_settle(monkeypatch) -> None:
-    monkeypatch.setattr(coordinator_module, "BOOST_END_SETTLE_S", 0)
 
 
 def test_a_new_coordinator_is_named_after_its_heater_and_fresh(hass) -> None:
@@ -274,6 +293,7 @@ async def test_boost_without_a_snapshot_is_refused(hass) -> None:
 
 async def test_away_after_boost_shows_boost_ended(hass) -> None:
     coordinator, link = make(hass, snapshot(boost_minutes_left=30))
+    link.boost_running = True
     coordinator.async_request_refresh = AsyncMock()
 
     await coordinator.async_set_away_mode(until=datetime(2099, 1, 1, 8, 0))
@@ -281,6 +301,55 @@ async def test_away_after_boost_shows_boost_ended(hass) -> None:
     assert link.writes[0] == (BOOST_REMAINING, b"\x00\x00")
     assert coordinator.data.boost_minutes_left == 0
     assert coordinator.data.away_active is True
+
+
+@pytest.mark.parametrize("advance_byte", [b"\x00", b"\x01"])
+async def test_short_boost_makes_either_advance_flag_unknown(
+    hass, advance_byte
+) -> None:
+    coordinator, link = make(hass, snapshot())
+    advance = DimplexAdvanceSwitch(coordinator)
+    raw = {
+        HEATING_MODE: bytes.fromhex("010300000000"),
+        ADVANCE_HEATING: advance_byte,
+        BOOST_REMAINING: b"\x01\x00",
+    }
+    link.snapshot = parse_snapshot(raw)
+    with coordinator.async_show({"boost_minutes_left": 0}):
+        await coordinator.async_refresh()
+        assert coordinator.data.reported_boost_minutes_left == 1
+        assert advance.available is False
+        assert advance.is_on is False
+
+    raw.update({ADVANCE_HEATING: b"\x00", BOOST_REMAINING: b"\x00\x00"})
+    link.snapshot = parse_snapshot(raw)
+    await coordinator.async_refresh()
+    assert advance.available is True
+    assert advance.is_on is False
+
+
+async def test_device_advance_flag_is_visible_outside_timer(hass) -> None:
+    coordinator, link = make(hass)
+    advance = DimplexAdvanceSwitch(coordinator)
+    raw = {
+        HEATING_MODE: bytes.fromhex("020100000000"),
+        SETPOINT: encode_setpoint(21),
+        ADVANCE_HEATING: b"\x01",
+        BOOST_REMAINING: b"\x00\x00",
+    }
+
+    link.snapshot = parse_snapshot(raw)
+    await coordinator.async_refresh()
+    assert advance.available is True
+    assert advance.is_on is True
+    assert coordinator.target_temperature_c() == 21
+
+    raw[ADVANCE_HEATING] = b"\x00"
+    link.snapshot = parse_snapshot(raw)
+    await coordinator.async_refresh()
+    assert advance.available is True
+    assert advance.is_on is False
+    assert coordinator.target_temperature_c() == 21
 
 
 async def test_an_invalid_schedule_names_the_reason(hass) -> None:
@@ -368,6 +437,70 @@ async def test_a_target_in_away_changes_the_away_temperature(hass) -> None:
     await coordinator.async_set_target(12)
 
     assert link.writes == [(AWAY_MODE, encode_away_mode(True, NOW, 12))]
+
+
+@pytest.mark.usefixtures("skip_dependencies")
+@pytest.mark.parametrize(
+    ("domain", "service", "entity", "field", "heater_attribute"),
+    [
+        ("climate", "set_temperature", "heater", "temperature", "target_temperature"),
+        ("number", "set_value", "boost_temperature", "value", "boost_temperature"),
+    ],
+)
+async def test_fahrenheit_services_accept_only_whole_celsius_degrees(
+    hass, fake_bt, domain, service, entity, field, heater_attribute
+) -> None:
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    proxy = given_proxy(fake_bt)
+    heater = FakeHeater(target_temperature=19)
+    entities = await given_paired_heater(hass, fake_bt, proxy, heater)
+
+    await when_service(
+        hass, domain, service, entity_id=entities[entity], **{field: 69.8}
+    )  # 21 °C, with conversion noise
+    assert getattr(heater, heater_attribute) == 21
+
+    with pytest.raises(ServiceValidationError) as err:
+        await when_service(
+            hass, domain, service, entity_id=entities[entity], **{field: 70.7}
+        )  # 21.5 °C is a real fractional target
+    domain_error(err, "invalid_setpoint")
+    assert getattr(heater, heater_attribute) == 21
+
+
+async def test_snapshot_age_is_published_on_equal_polls_and_recovery(
+    hass, monkeypatch
+) -> None:
+    coordinator, link = make(hass)
+    tick = 100.0
+    monkeypatch.setattr(
+        coordinator_module, "time", SimpleNamespace(monotonic=lambda: tick)
+    )
+    samples = []
+    coordinator.async_add_listener(
+        lambda: samples.append(
+            (coordinator.last_successful_sample_at, coordinator.fresh)
+        )
+    )
+    assert coordinator.last_successful_sample_at is None
+
+    await coordinator.async_refresh()
+    assert samples == [(100.0, True)]
+
+    tick = 160.0
+    await coordinator.async_refresh()
+    assert coordinator.last_successful_sample_at == 160.0
+    assert samples == [(100.0, True)]  # equal snapshots are not republished
+
+    tick = 220.0
+    link.error = HeaterUnavailableError("away")
+    await coordinator.async_refresh()
+    assert samples == [(100.0, True), (160.0, False)]
+
+    tick = 280.0
+    link.error = None
+    await coordinator.async_refresh()
+    assert samples == [(100.0, True), (160.0, False), (280.0, True)]
 
 
 async def test_only_a_changed_setting_notifies_listeners(hass) -> None:

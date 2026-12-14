@@ -79,9 +79,10 @@ _GATT: Final = "00001801" + _SIG_BASE
 _OTA: Final = "00060000-f8ce-11e4-abf4-0002a5d5c51d"
 
 GATT_NAMES: Final = {
-    gatt_uuid_candidates(group, char)[0]: name
+    pair: name
     for group, chars in enumerate(_GROUPS)
     for char, name in chars.items()
+    for pair in gatt_uuid_candidates(group, char)
 } | {
     (_GAP, "00002a00" + _SIG_BASE): "device_name",
     (_GAP, "00002a01" + _SIG_BASE): "appearance",

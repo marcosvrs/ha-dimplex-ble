@@ -70,6 +70,13 @@ class ScheduleCheckError(DimplexError):
         self.translation_key = translation_key
 
 
+class CommandCheckError(DimplexError):
+    """The heater did not establish a command's precondition or outcome."""
+
+    def __init__(self, translation_key: str) -> None:
+        self.translation_key = translation_key
+
+
 class BoostNotStartedError(DimplexError):
     """The countdown did not confirm that the heater started Boost."""
 
@@ -113,6 +120,7 @@ def to_homeassistant_error(
                 DimplexProtocolError,
                 CharacteristicError,
                 BoostNotStartedError,
+                CommandCheckError,
                 ScheduleCheckError,
             ),
         )

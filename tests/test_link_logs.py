@@ -17,6 +17,7 @@ from conftest import ADDRESS, PIN, PROXY, gatt_failure, pair_failure
 from custom_components.dimplex_ble import link as link_module
 from custom_components.dimplex_ble.errors import HeaterAuthError, HeaterUnavailableError
 from custom_components.dimplex_ble.link import HeaterLink
+from custom_components.dimplex_ble.protocol import SOUND
 
 
 @pytest.fixture
@@ -162,17 +163,21 @@ async def test_a_link_down_logs_whether_it_was_held(hass, fake_bt, link_log) -> 
 async def test_failed_slow_reads_log_what_failed(
     hass, fake_bt, link_log, monkeypatch
 ) -> None:
-    fake_bt.add().fail_read((2, 0x0005), gatt_failure(0x0E))
+    fake_bt.add().fail_read(SOUND, gatt_failure(0x0E))
 
     async def failing_schedules(client, programmes):
         raise BleakError("schedule read failed")
 
     monkeypatch.setattr(link_module, "_read_schedules", failing_schedules)
 
-    await make_link(hass).async_snapshot(((2, 0x0005),), ((1, 0),))
+    snapshot, values, _ = await make_link(hass).async_snapshot((SOUND,), ((1, 0),))
+
+    assert snapshot.setpoint_c == 21
+    assert SOUND not in values
 
     failures = [m for m in link_log() if "read failed" in m]
-    assert [m.split(" att=")[0] for m in failures] == [
-        f"GATT {ADDRESS} settings read failed",
-        f"GATT {ADDRESS} schedules read failed",
+    assert failures == [
+        f"GATT {ADDRESS} settings read failed att=14 BleakError: GATT error 14",
+        f"GATT {ADDRESS} schedules read failed att=None "
+        "BleakError: schedule read failed",
     ]

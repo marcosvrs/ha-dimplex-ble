@@ -29,7 +29,7 @@ from custom_components.dimplex_ble.const import (
 )
 from custom_components.dimplex_ble.coordinator import DimplexCoordinator
 from custom_components.dimplex_ble.link import HeaterLink
-from custom_components.dimplex_ble.protocol import SOUND
+from custom_components.dimplex_ble.protocol import AWAY_MODE, CLOCK, SOUND, encode_clock
 from custom_components.dimplex_ble.stall import FAILING_SINCE
 
 pytestmark = pytest.mark.usefixtures("skip_dependencies")
@@ -469,8 +469,6 @@ async def test_per_poll_leaves_away_and_sets_the_mode_in_one_connection(
     hass, fake_bt
 ) -> None:
     """Review round 10: two connections would be 10 s apart (settle)."""
-    from custom_components.dimplex_ble.protocol import AWAY_MODE
-
     proxy = fake_bt.add()
     proxy.services.add(AWAY_MODE)
     proxy.values[AWAY_MODE] = bytes((1, 26, 11, 26, 30, 18, 7))  # Away on
@@ -487,14 +485,27 @@ async def test_per_poll_leaves_away_and_sets_the_mode_in_one_connection(
     assert "1001" in [e[1][4:8] for e in proxy.events[:first_poll] if e[0] == "write"]
 
 
+@pytest.fixture
+def away_proxy(fake_bt):
+    """A raw-register proxy with an RTC that keeps Away writes."""
+    proxy = fake_bt.add()
+    proxy.services.add(CLOCK)
+    proxy.services.add(AWAY_MODE)
+    proxy.values[CLOCK] = encode_clock(dt_util.now())
+
+    def keep_away(address, payload):
+        if address == AWAY_MODE:
+            proxy.values[AWAY_MODE] = payload
+
+    proxy.on_write = keep_away
+    return proxy
+
+
 async def test_starting_away_keeps_the_temperature_set_on_the_heater(
-    hass, fake_bt
+    hass, away_proxy
 ) -> None:
     """Codex review: start Away from the live record, not the last poll."""
-    from custom_components.dimplex_ble.protocol import AWAY_MODE
-
-    proxy = fake_bt.add()
-    proxy.services.add(AWAY_MODE)
+    proxy = away_proxy
     proxy.values[AWAY_MODE] = bytes((0, 26, 11, 26, 30, 18, 12))  # Away off, 12 C
     coordinator = await setup(hass, make_entry(hass))
     proxy.values[AWAY_MODE] = bytes((0, 26, 11, 26, 30, 18, 15))  # changed: 15 C
@@ -509,13 +520,10 @@ async def test_starting_away_keeps_the_temperature_set_on_the_heater(
 
 
 async def test_a_malformed_away_record_never_writes_an_unheated_away(
-    hass, fake_bt
+    hass, away_proxy
 ) -> None:
     """Codex review: an Away target outside 7-18 C falls back to 7 C."""
-    from custom_components.dimplex_ble.protocol import AWAY_MODE
-
-    proxy = fake_bt.add()
-    proxy.services.add(AWAY_MODE)
+    proxy = away_proxy
     proxy.values[AWAY_MODE] = bytes(7)  # all zeros: target 0 C
     coordinator = await setup(hass, make_entry(hass))
     proxy.events.clear()

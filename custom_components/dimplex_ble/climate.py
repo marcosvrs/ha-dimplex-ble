@@ -29,6 +29,8 @@ from .const import DOMAIN
 from .coordinator import DimplexConfigEntry, DimplexCoordinator
 from .entity import DimplexEntity
 from .protocol import (
+    AWAY_TEMPERATURE_MAX_C,
+    AWAY_TEMPERATURE_MIN_C,
     PRESET_FROST_PROTECT,
     PRESET_HOME_ALL_DAY,
     PRESET_MANUAL,
@@ -92,6 +94,7 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
     # The schedule Auto resumes; updated whenever the heater reports one.
     _last_schedule = PRESET_USER_TIMER
     _shown_target: float | None = None
+    _shown_programme_target: float | None = None
 
     def __init__(self, coordinator: DimplexCoordinator) -> None:
         """Start from the programme the first poll found, not a default."""
@@ -138,9 +141,8 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
             return [preset for preset in presets if preset != PRESET_BOOST]
         return presets
 
-    # Every mode shows a target: in Auto the timer's (period or Setback)
-    # temperature, and setting one there switches to Manual at it (as Tado's
-    # schedule overlay does in Home Assistant core).
+    # Auto's programme target is telemetry, not a restorable climate setpoint:
+    # HA scene replay treats the standard target_temperature as a user override.
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
     )
@@ -148,18 +150,32 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self._shown_target = self.native_target_temperature
+        self._shown_programme_target = self._programme_target_temperature
         # Auto's target follows the clock (a period ends with an unchanged
         # snapshot, which notifies nobody): recheck it every minute.
         self.async_on_remove(
             async_track_time_interval(self.hass, self._async_check_target, TARGET_CHECK)
         )
 
+    @property
+    def _programme_target_temperature(self) -> float | None:
+        """Return Auto's computed setpoint, if it is currently available."""
+        if self.hvac_mode != HVACMode.AUTO or self._boosting:
+            return None
+        target = self.coordinator.target_temperature_c()
+        return None if target is None else float(target)
+
     @callback
     def _async_check_target(self, now: datetime) -> None:
         del now
         target = self.native_target_temperature
-        if self.available and target != self._shown_target:
+        programme_target = self._programme_target_temperature
+        if self.available and (
+            target != self._shown_target
+            or programme_target != self._shown_programme_target
+        ):
             self._shown_target = target
+            self._shown_programme_target = programme_target
             self.async_write_ha_state()
 
     @callback
@@ -167,6 +183,7 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
         """Remember the last schedule so Auto resumes it."""
         self._remember_schedule()
         self._shown_target = self.native_target_temperature
+        self._shown_programme_target = self._programme_target_temperature
         super()._handle_coordinator_update()
 
     def _remember_schedule(self) -> None:
@@ -200,23 +217,21 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
 
     @property
     def native_target_temperature(self) -> float | None:
-        """Return the target read back from the panel heater.
+        """Return the target for modes with a restorable climate setpoint.
 
-        In Away the heater holds the Away temperature, not the setpoint. In Auto
-        it holds the period or Setback temperature, and nothing outside periods
-        without Setback.
+        Auto's projected programme target is exposed separately as telemetry;
+        Home Assistant restores the standard target_temperature attribute by
+        calling set_temperature, which would otherwise switch the heater to Manual.
         """
         data = self.coordinator.data
+        if self.hvac_mode == HVACMode.AUTO and not self._boosting:
+            return None
         if (
             data is not None
             and data.away_active
             and data.away_target_temperature_c is not None
         ):
             return float(data.away_target_temperature_c)
-        if self.hvac_mode == HVACMode.AUTO and not self._boosting:
-            # From the programme and Setback records: no setpoint needed.
-            target = self.coordinator.target_temperature_c()
-            return None if target is None else float(target)
         if data is None or data.setpoint_c is None:
             return None
         return float(data.setpoint_c)
@@ -237,22 +252,24 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
         return mode if mode in PRESET_MODES else None
 
     @property
-    def extra_state_attributes(self) -> dict[str, str | int] | None:
-        """Expose the Away deadline and target while Away is active."""
+    def extra_state_attributes(self) -> dict[str, str | int | float] | None:
+        """Expose active Away details and Auto's projected programme target."""
         data = self.coordinator.data
         if data is None:
             return None
-        if not data.away_active:
-            # The heater keeps its last Away record after Away ends; a stale
-            # deadline or target is not shown (as the datetime entity does).
+        target = self._programme_target_temperature
+        if target is None and not data.away_active:
             return None
-        attributes: dict[str, str | int] = {}
-        if data.away_until is not None:
-            attributes["away_until"] = data.away_until.replace(
-                tzinfo=dt_util.get_default_time_zone()
-            ).isoformat()
-        if data.away_target_temperature_c is not None:
-            attributes["away_target_temperature"] = data.away_target_temperature_c
+        attributes: dict[str, str | int | float] = (
+            {} if target is None else {"programme_target_temperature": target}
+        )
+        if data.away_active:
+            if data.away_until is not None:
+                attributes["away_until"] = data.away_until.replace(
+                    tzinfo=dt_util.get_default_time_zone()
+                ).isoformat()
+            if data.away_target_temperature_c is not None:
+                attributes["away_target_temperature"] = data.away_target_temperature_c
         return attributes or None
 
     @property
@@ -265,8 +282,10 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
 
     @property
     def min_temp(self) -> float:
-        """Return the minimum reported setpoint or Home Assistant's default."""
+        """Return the heater's active setpoint range, including Away limits."""
         data = self.coordinator.data
+        if data is not None and data.away_active:
+            return float(AWAY_TEMPERATURE_MIN_C)
         return (
             float(data.minimum_temperature_c)
             if data and data.minimum_temperature_c is not None
@@ -275,8 +294,10 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
 
     @property
     def max_temp(self) -> float:
-        """Return the maximum reported setpoint or Home Assistant's default."""
+        """Return the heater's active setpoint range, including Away limits."""
         data = self.coordinator.data
+        if data is not None and data.away_active:
+            return float(AWAY_TEMPERATURE_MAX_C)
         return (
             float(data.maximum_temperature_c)
             if data and data.maximum_temperature_c is not None

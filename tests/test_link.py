@@ -43,8 +43,11 @@ from custom_components.dimplex_ble.link import (
 )
 from custom_components.dimplex_ble.protocol import (
     CLOCK,
+    DISPLAY_UNIT,
     OTA_COMMAND_UUID,
     ROOM_TEMPERATURE,
+    SCHEDULE,
+    SOUND,
     TRAC,
     UI_VERSION,
     DimplexProtocolError,
@@ -75,6 +78,7 @@ async def test_connect_then_pair_then_gatt_in_order(hass, fake_bt) -> None:
 
     assert snapshot.model == "QRAD100E"
     assert snapshot.setpoint_c == 21
+    assert snapshot.display_unit == 0
     first_read = kinds(proxy.events).index("read")
     # The heater starts SMP as soon as the link is up, so the responder is
     # targeted before connect (hardware 2026-11-24 16:13).
@@ -211,18 +215,71 @@ async def test_other_pair_failures_are_transient(hass, fake_bt, error) -> None:
     assert proxy.actions[-1] == ("dimplex_pin_clear", {})
 
 
-@pytest.mark.parametrize("att", [0x05, 0x0F, 0x0E])
-async def test_gatt_errors_after_pairing_are_transient(hass, fake_bt, att) -> None:
+@pytest.mark.parametrize(
+    ("att", "drops_link"),
+    [
+        (0x05, False),
+        (0x08, False),
+        (0x0C, False),
+        (0x0F, False),
+        (0x0E, False),
+        (0x02, True),
+    ],
+)
+async def test_gatt_errors_after_pairing_are_transient(
+    hass, fake_bt, att, drops_link
+) -> None:
     proxy = fake_bt.add()
-    proxy.read_error = gatt_failure(att)
+    error = gatt_failure(att)
+    proxy.fail_read(DISPLAY_UNIT, error, drops_link=drops_link)
     link = make_link(hass)
 
     with pytest.raises(HeaterUnavailableError) as err:
         await link.async_snapshot()
 
-    assert not isinstance(err.value, HeaterAuthError)
+    assert err.value.__cause__ is error
     assert proxy.events[-1] == "disconnect"
     assert not link.connected
+
+
+@pytest.mark.parametrize("att", [0x02, 0x06, 0x0A])
+async def test_optional_field_read_refusal_does_not_fail_snapshot(
+    hass, fake_bt, att
+) -> None:
+    proxy = fake_bt.add()
+    proxy.fail_read(DISPLAY_UNIT, gatt_failure(att))
+    link = make_link(hass)
+
+    snapshot, values, _ = await link.async_snapshot((SETPOINT, DISPLAY_UNIT, SOUND))
+
+    assert snapshot.display_unit is None
+    assert snapshot.model == "QRAD100E"
+    assert snapshot.setpoint_c == 21
+    assert snapshot.preemptive_heating is True
+    assert values == {SETPOINT: b"\x15\x00", DISPLAY_UNIT: None, SOUND: b"\x01\x00\x00"}
+    assert not link.connected
+
+
+@pytest.mark.parametrize("address", [SOUND, SCHEDULE])
+@pytest.mark.parametrize("att", [0x05, None], ids=["auth", "timeout"])
+async def test_slow_reads_do_not_hide_auth_or_transport_errors(
+    hass, fake_bt, address, att
+) -> None:
+    proxy = fake_bt.add()
+    if address == SCHEDULE:
+        proxy.services.add(SCHEDULE)
+        proxy.values[SCHEDULE] = bytes(31)
+    error = TimeoutError() if att is None else gatt_failure(att)
+    proxy.fail_read(address, error)
+
+    link = make_link(hass)
+    settings = (SOUND,) if address == SOUND else ()
+    programmes = ((1, 0),) if address == SCHEDULE else ()
+    with pytest.raises(HeaterUnavailableError) as err:
+        await link.async_snapshot(settings, programmes)
+
+    assert err.value.__cause__ is error
+    assert proxy.events[-1] == "disconnect"
 
 
 async def test_responder_missing_blocks_pairing(hass, fake_bt) -> None:
@@ -407,21 +464,26 @@ async def test_write_rejects_missing_or_read_only_characteristics(
     assert not link.connected  # released even when the write is refused
 
 
+@pytest.mark.parametrize("selector_write", [False, True])
 async def test_gatt_failure_during_write_drops_the_link(
-    hass, fake_bt, monkeypatch
+    hass, fake_bt, selector_write
 ) -> None:
-    fake_bt.add()
+    proxy = fake_bt.add()
     link = make_link(hass)
-    real = link_module._write
+    error = gatt_failure(0x02)
 
-    async def failing_write(client, address, payload):
-        if address == SETPOINT:
-            raise gatt_failure(0x0E)
-        await real(client, address, payload)
+    def fail_write(_address, _payload):
+        raise error
 
-    monkeypatch.setattr(link_module, "_write", failing_write)
-    with pytest.raises(HeaterUnavailableError):
-        await link.async_write(SETPOINT, b"\x16\x00")
+    proxy.on_write = fail_write
+    with pytest.raises(HeaterUnavailableError) as err:
+        if selector_write:
+            await link.async_snapshot()
+        else:
+            await link.async_write(SETPOINT, b"\x16\x00")
+
+    assert err.value.__cause__ is error
+    assert proxy.events[-1] == "disconnect"
     assert not link.connected
 
 
@@ -433,7 +495,11 @@ async def test_optional_and_selector_reads_skip_unusable_characteristics(
     proxy.services.add((1, 0x0002), ("read",))
     proxy.services.add((3, 0x2001), ("write",))
     proxy.services.add((0, 0x1007), ("write",))
-    proxy.services.add((0, 0x102A), ("read", "write"), vendor=True)
+    vendor = FakeService("00000000-0000-474c-4e44-494d504c4558")
+    vendor.characteristics.append(
+        FakeChar("0000102a-0000-474c-4e44-494d504c4558", ["read", "write"])
+    )
+    proxy.services.services[vendor.uuid] = vendor
     proxy.values[(0, 0x102A)] = bytes((0, 26, 11, 30, 0, 18, 7))
     proxy.services.add((1, 0x0008), ("read", "write-without-response"))
 
@@ -445,14 +511,29 @@ async def test_optional_and_selector_reads_skip_unusable_characteristics(
     assert snapshot.heating_active is None
 
 
-async def test_group_zero_characteristic_is_found_in_any_service(hass, fake_bt) -> None:
+async def test_group_zero_null_service_is_found(hass, fake_bt) -> None:
     proxy = fake_bt.add()
-    stray = proxy.services.add((1, 0x0003))
-    stray.uuid = "00001005-0000-1000-8000-00805f9b34fb"
-    del proxy.services.services["00000000-0000-1000-8000-00805f9b34fb"]
-    proxy.values[(0, 0x1005)] = b"\x01"
+    display = "00001005-0000-1000-8000-00805f9b34fb"
+    standard = FakeService("00000000-0000-1000-8000-00805f9b34fb")
+    standard.characteristics.append(FakeChar(display, ["write"]))
+    null = FakeService("00000000-0000-0000-0000-000000000000")
+    null.characteristics.append(FakeChar(display, ["read"]))
+    proxy.services = FakeServices()
+    proxy.services.services.update({standard.uuid: standard, null.uuid: null})
 
-    assert await read(make_link(hass), (0, 0x1005)) == b"\x01"
+    assert await read(make_link(hass), DISPLAY_UNIT) == b"\x00"
+
+
+async def test_group_zero_does_not_match_unrelated_service(hass, fake_bt) -> None:
+    proxy = fake_bt.add()
+    service = FakeService("00000000-0001-1000-8000-00805f9b34fb")
+    service.characteristics.append(
+        FakeChar("00001005-0000-1000-8000-00805f9b34fb", ["read"])
+    )
+    proxy.services = FakeServices()
+    proxy.services.services[service.uuid] = service
+
+    assert await read(make_link(hass), DISPLAY_UNIT) is None
 
 
 async def test_gatt_services_metadata(hass, fake_bt) -> None:

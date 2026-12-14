@@ -16,6 +16,7 @@ def is_dimplex_advertisement(name: str | None) -> bool:
     return (
         len(normalized) == 6
         and normalized[:2] in {"al", "am"}
+        and normalized[2:].isascii()
         and normalized[2:].isdigit()
     )
 

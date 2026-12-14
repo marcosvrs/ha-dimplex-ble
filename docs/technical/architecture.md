@@ -326,7 +326,7 @@ Once unload begins, no further schedule save is sent. The old keeper finishes an
 
 The heater runs its timer programmes from its own clock, so a drifting clock heats at the wrong times. [RC-6](research/investigation-2026-11-24/final-report.md#3-root-causes) found three heater clocks more than two hours slow.
 
-`HeaterLink._check_clock` runs once per new connection, before the operation's own GATT work. It reads the heater clock and stores the offset for diagnostics. When the offset exceeds 60 seconds and `sync_clock` is on, it writes Home Assistant's local time in whole minutes, as the Dimplex ConfigR app does. A failed clock check never fails the operation and is retried on the next one. The link reads `sync_clock` at setup, which is why changing the option reloads every heater.
+The integration reads the heater's clock and stores the measured offset for diagnostics. With clock sync enabled, it writes Home Assistant's local time in whole minutes if the offset exceeds 60 seconds or the daylight saving flag differs. It reads the clock again after writing; an acknowledgement alone does not confirm the correction. A failed clock check does not fail other heater operations. Changing the clock-sync option reloads the heaters.
 
 ## Showing a change before the heater confirms it
 
@@ -345,25 +345,27 @@ async_show(fields, settings)
 
 A mode change also shows the target that mode holds, because the heater keeps one per mode. Frost Protect holds 7 °C (`FROST_PROTECT_TEMPERATURE_C`). Manual and Eco each keep their own setpoint, so the coordinator remembers the setpoint every poll reports in Manual or Eco with Boost's minutes read as 0, and shows it with the new mode. During Boost the setpoint is Boost's: a target set then keeps the memory, and a poll that overlaps ending Boost (the heater restores the mode's setpoint within 1.5 seconds) teaches nothing. It learns only from polls, which report the mode the heater filed the setpoint under: a setpoint write forgets every remembered target before it is sent and again when it ends, and a poll that started before the write ended teaches nothing (`_mode_targets_epoch`), because a Manual setpoint of 19 °C or less makes the heater report Eco, and a failed write may still have arrived. A mode not seen since setup or since that write shows no target until the confirming poll, never the previous mode's. A mode write that keeps the mode, or selects a timer programme, leaves the shown target alone. A target changed on the heater's buttons in the other mode shows the remembered value until that poll corrects it. In Home Assistant history before this, every switch showed the previous mode's target for 15 to 35 seconds (2026-12-03 to 2026-12-08). Timer programmes and Away need nothing extra: their target comes from their own records.
 
+In Auto, the projected schedule target is the read-only `programme_target_temperature` attribute in °C, not the thermostat's `temperature` attribute. This lets a Home Assistant scene restore the programme without issuing a temperature override. Explicit `climate.set_temperature` calls still write to the heater.
+
 A decision that depends on the mode is made under the Away lock, which every mode, Away and Boost write holds. There the shown mode is the one last written or reported, never a request still on its way. `async_set_target` routes the climate target this way (setpoint, Away temperature, or Manual with the setpoint from a timer programme), and `async_set_advance` checks for a timer programme. The diagnostics list the fields and settings still being written under `coordinator.requested`.
 
 `async_show` is a plain context manager that runs in the event loop: the service call still waits for the write, so automations and scripts get its error. A failed or cancelled write may have reached the heater anyway, because connect and pair are never abandoned and a write of several values can stop part way. The next poll shows it. A failed write of one value makes no extra poll, because that poll would usually fail too and use up the one-miss tolerance. A failed write of several values (Boost's minutes and setpoint, Manual and the setpoint, leaving Away with the new mode) can have written the first ones, so `_async_write_values` polls before the error leaves `async_show`: what the heater then holds is recorded as its report and shown. A setpoint change waiting behind a mode, Away or Boost write shows once that write releases the Away lock.
 
 ## Write paths for Boost, Away, Advance and Setback
 
-Every write is one operation, and records whose other fields must survive are read and written in that same operation. The coordinator serializes Away and Boost writes under one Away lock, because any write of the Away record makes the heater enter Away.
+Records whose other fields must survive are read and written in the same Bluetooth operation. The coordinator serializes mode, Away, and Boost writes so they cannot interrupt each other's checks.
 
 ### Boost
 
-Boost writes the minutes (`0x1027`) and then the setpoint (`0x1023`) in one operation, as ConfigR does. The length comes from the Dimplex entry and the temperature from the heater's Boost temperature (`0x1028`). Boost is refused during Away. Ending Boost writes 0 minutes and waits 1.5 seconds for the heater to restore its mode. Any other mode or preset ends a running Boost first.
+Starting Boost reads the heater's current limit and remaining time, writes the requested minutes (`0x1027`), and checks that a new countdown has started before writing the temperature (`0x1023`). A countdown that may be left over from an earlier Boost does not confirm a new one. Boost is refused during Away. Ending Boost writes 0, waits 1.5 seconds for the heater to restore its mode, and verifies that the countdown reached zero.
 
 ### Away
 
-Starting Away reads the live Away record and writes it back as active, with the new return time and the heater's current Away temperature. Changing the Away temperature reads the live record too and refuses to write when Away has ended on the heater, because the write would start Away again. Leaving Away writes the inactive Away record and the new heating mode in one operation. A malformed Away temperature falls back to 7 °C, so a write never sets an unheated Away.
+Starting Away requires a return minute later than the heater's clock. That check runs before ending Boost and again if Boost had to stop. Home Assistant only shows Away as active after it reads back the requested return minute with the active flag set. Starting Away keeps the heater's current Away temperature. Changing the temperature requires Away to still be active, because another Away-record write can start it again. Leaving Away writes the inactive record and the new heating mode in one operation.
 
 ### Advance
 
-Advance is a one-byte write to `0x100D` followed by a refresh. It is not read first, because the byte holds no other field. The switch refuses Advance outside a timer programme and during Away.
+Advance is a one-byte write to `0x100D` followed by a refresh. The switch refuses Advance outside a timer programme and during Away. A confirmed Advance applies only to the scheduled period or gap in which it was read; the switch and programme temperature stop using it at the next boundary.
 
 ### Setback
 
@@ -387,7 +389,7 @@ An entity's `unique_id` is `<mac>_<suffix>`. The suffixes are fixed in `UNIQUE_I
 
 ### Estimated energy
 
-The heater has no power meter. Estimated power is rated power times the output percentage. Estimated energy integrates that power over time and restores its total after a restart. Time without a successful poll is not counted.
+The heater has no power meter. Estimated power is rated power times the output percentage. Estimated energy integrates that power over time and restores its total after a restart. It stops counting at a missed poll or when the last confirmed sample ages out. Optimistic changes do not renew the sample.
 
 ## Diagnostics
 

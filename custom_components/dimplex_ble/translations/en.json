@@ -431,7 +431,13 @@
       "message": "Set a future \"Away return time\" first (enable that entity on the heater's device page if hidden)."
     },
     "invalid_away_until": {
-      "message": "The Away return time must be in the future."
+      "message": "The Away return time must be in a later minute than the clocks on Home Assistant and the heater, and in the years 2000 to 2255."
+    },
+    "away_clock_unavailable": {
+      "message": "Couldn't read the heater's clock to check the Away return time. Try again after checking the heater's clock."
+    },
+    "away_not_confirmed": {
+      "message": "The heater didn't confirm the Away settings. Check the heater before trying again."
     },
     "setting_unavailable": {
       "message": "The heater hasn't reported this setting yet. Try again shortly."
@@ -466,6 +472,12 @@
     "boost_not_started": {
       "message": "The heater didn’t confirm that Boost started. Home Assistant did not send the Boost temperature."
     },
+    "boost_state_unavailable": {
+      "message": "The heater didn't report whether Boost is active. Away was not started."
+    },
+    "boost_not_stopped": {
+      "message": "The heater didn't confirm that Boost stopped. Check the heater before trying again."
+    },
     "fractional_schedule_restore": {
       "message": "The backup or the current heater schedule contains fractional temperatures. Home Assistant can restore only whole-degree schedules."
     },
@@ -499,6 +511,9 @@
     "firmware_unknown_heater": {
       "message": "The heater has not reported its model yet. Try again after the next update."
     },
+    "firmware_version_unverified": {
+      "message": "Couldn't verify the heater's installed firmware version. Try again when the heater is reachable."
+    },
     "firmware_download_failed": {
       "message": "Couldn't get the firmware: {error}"
     },
@@ -506,7 +521,7 @@
       "message": "The firmware update stopped: {error}. Try again."
     },
     "firmware_not_confirmed": {
-      "message": "The update was sent, but the heater reports {installed} instead of {version}."
+      "message": "The update was sent, but the heater didn't confirm version {version}. Last reported version: {installed}."
     }
   },
   "issues": {

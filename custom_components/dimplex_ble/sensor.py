@@ -22,6 +22,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
 
+from .const import UPDATE_INTERVAL
 from .coordinator import DimplexConfigEntry, DimplexCoordinator
 from .entity import DimplexEntity
 from .protocol import (
@@ -35,6 +36,7 @@ from .protocol import (
 PARALLEL_UPDATES = 1
 # The energy total grows in steps of this while the heater's output is unchanged.
 ENERGY_STEP = timedelta(minutes=1)
+MAX_SAMPLE_AGE = UPDATE_INTERVAL.total_seconds()
 
 
 async def async_setup_entry(
@@ -194,10 +196,9 @@ def estimated_power_w(data: HeaterSnapshot | None) -> float | None:
 class DimplexEstimatedEnergySensor(DimplexEntity, RestoreSensor):
     """Energy from the estimated power over time, for the Energy dashboard.
 
-    The heater has no energy counter. The power reported at one poll holds
-    until the next (the output only changes in steps), so each interval counts
-    with the power at its start. Time without a successful poll (heater
-    unreachable, Home Assistant stopped) is not counted.
+    The heater has no energy counter. Apply each accepted power reading
+    until the next sample, a missed poll, or one poll interval has elapsed,
+    whichever comes first.
     """
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -212,7 +213,9 @@ class DimplexEstimatedEnergySensor(DimplexEntity, RestoreSensor):
         """Start from zero until the stored total is restored."""
         super().__init__(coordinator)
         self._total_kwh = 0.0
-        self._since: tuple[float, float] | None = None  # (monotonic, watts)
+        self._sampled_at: float | None = None
+        self._watts: float | None = None
+        self._counted_at = monotonic()
 
     async def async_added_to_hass(self) -> None:
         """Restore the total, then count on every poll and every minute."""
@@ -220,7 +223,8 @@ class DimplexEstimatedEnergySensor(DimplexEntity, RestoreSensor):
         last = await self.async_get_last_sensor_data()
         if last is not None and isinstance(last.native_value, (int, float, Decimal)):
             self._total_kwh = float(last.native_value)
-        self._count()
+        self._counted_at = monotonic()
+        self._count(self._counted_at)
         self.async_on_remove(
             async_track_time_interval(self.hass, self._async_tick, ENERGY_STEP)
         )
@@ -232,25 +236,31 @@ class DimplexEstimatedEnergySensor(DimplexEntity, RestoreSensor):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        self._count()
+        self._count(monotonic())
         super()._handle_coordinator_update()
 
     @callback
     def _async_tick(self, now: datetime) -> None:
         del now
-        if self._since is not None:
-            self._count()
+        previous_total = self._total_kwh
+        self._count(monotonic())
+        if self._total_kwh != previous_total:
             self.async_write_ha_state()
 
-    def _count(self) -> None:
-        """Add the energy since the last sample, then start a new one."""
-        now = monotonic()
-        if self._since is not None:
-            started, watts = self._since
-            self._total_kwh += watts * (now - started) / 3_600_000
-        watts_now = (
-            estimated_power_w(self.coordinator.data)
-            if self.coordinator.fresh  # a missed poll's kept snapshot isn't counted
-            else None
-        )
-        self._since = None if watts_now is None else (now, watts_now)
+    def _count(self, now: float) -> None:
+        """Use the accepted poll's time, not the time of a tick or a write."""
+        sampled_at = self.coordinator.last_successful_sample_at
+        if sampled_at is not None and sampled_at != self._sampled_at:
+            self._advance(sampled_at)
+            self._sampled_at = sampled_at
+            self._watts = estimated_power_w(self.coordinator.data)
+        self._advance(now)
+        if not self.coordinator.fresh:
+            self._watts = None
+
+    def _advance(self, through: float) -> None:
+        if self._sampled_at is not None and self._watts is not None:
+            elapsed = min(through, self._sampled_at + MAX_SAMPLE_AGE) - self._counted_at
+            if elapsed > 0:
+                self._total_kwh += self._watts * elapsed / 3_600_000
+        self._counted_at = max(self._counted_at, through)
