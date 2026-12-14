@@ -417,7 +417,7 @@ Each exception type carries a translation key:
 
 ### Translation from native errors
 
-`classify_pair_error` parses the single message bleak-esphome uses for a failed pairing. Reason 81 becomes `HeaterAuthError`, and every other code becomes `HeaterUnavailableError`. Any `BleakError`, `TimeoutError` or `OSError` inside an operation becomes `HeaterUnavailableError` after the link is dropped. `att_error_code` reads the Attribute Protocol (ATT) status for debug logs only.
+Pairing reason 81 means the heater rejected the PIN. Other pairing failures, transport errors, and unknown GATT errors are treated as temporary link failures. When the connection is still open, an optional read that explicitly reports Read Not Permitted, Request Not Supported, or Attribute Not Found leaves that field unknown without discarding the poll. This exception does not apply to a selector write or a disconnected link. A missing schedule day stays due for another poll.
 
 ### Mapping to Home Assistant
 

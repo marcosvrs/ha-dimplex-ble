@@ -8,7 +8,7 @@ from datetime import timedelta
 
 import pytest
 from aioesphomeapi.api_pb2 import ExecuteServiceArgument, ExecuteServiceRequest
-from conftest import ADDRESS, PIN, PROXY, add_settings
+from conftest import ADDRESS, PIN, PROXY, add_settings, gatt_failure
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import (
@@ -29,7 +29,14 @@ from custom_components.dimplex_ble.const import (
 )
 from custom_components.dimplex_ble.coordinator import DimplexCoordinator
 from custom_components.dimplex_ble.link import HeaterLink
-from custom_components.dimplex_ble.protocol import AWAY_MODE, CLOCK, SOUND, encode_clock
+from custom_components.dimplex_ble.protocol import (
+    AWAY_MODE,
+    CLOCK,
+    SCHEDULE,
+    SETPOINT,
+    SOUND,
+    encode_clock,
+)
 from custom_components.dimplex_ble.stall import FAILING_SINCE
 
 pytestmark = pytest.mark.usefixtures("skip_dependencies")
@@ -208,23 +215,22 @@ async def test_per_poll_sound_due_is_read_inside_the_poll_connection(
 
 
 async def test_per_poll_sound_failure_keeps_the_snapshot(hass, fake_bt) -> None:
-    from conftest import gatt_failure
-
-    from custom_components.dimplex_ble.protocol import SOUND
-
     proxy = fake_bt.add()
-    proxy.fail_read(SOUND, gatt_failure(1))
-    entry = make_entry(hass)
-    coordinator = await setup(hass, entry)
+    coordinator = await setup(hass, make_entry(hass))
+    assert coordinator.settings[SOUND] == b"\x01\x00\x00"
 
-    assert coordinator.last_update_success
-    assert coordinator.settings.get(SOUND) is None
-    assert kinds(proxy.events).count("connect") == 1
-    assert proxy.events[-1] == "disconnect"
-    # Nothing was confirmed, so the next poll reads the settings again.
+    proxy.fail_read(SOUND, gatt_failure(0x02))
+    proxy.values[SETPOINT] = b"\x16\x00"
+    coordinator.async_settings_due()
     proxy.events.clear()
     await coordinator.async_refresh()
+
+    assert coordinator.fresh
+    assert coordinator.data.setpoint_c == 22
+    assert coordinator.settings[SOUND] == b"\x01\x00\x00"
+    assert kinds(proxy.events).count("connect") == 1
     assert proxy.events.count(SOUND_READ) == 1
+    assert proxy.events[-1] == "disconnect"
 
 
 async def test_per_poll_commands_connect_and_disconnect(hass, fake_bt) -> None:
@@ -538,29 +544,20 @@ async def test_a_malformed_away_record_never_writes_an_unheated_away(
 
 @pytest.mark.parametrize("failing", ["settings", "schedules"])
 async def test_a_link_lost_in_a_slow_read_fails_the_poll(
-    hass, fake_bt, monkeypatch, failing
+    hass, fake_bt, failing
 ) -> None:
     """The snapshot read before it must not count as the heater answering."""
-    from conftest import gatt_failure
-
-    from custom_components.dimplex_ble import link as link_module
-
     proxy = fake_bt.add()
-    entry = make_entry(hass)
-    coordinator = await setup(hass, entry)
-    coordinator.async_settings_due()
-    coordinator.timers.async_mark_due()
-
-    async def lose_link(*args, **kwargs):
-        proxy.clients[-1].is_connected = False  # supervision timeout
-        raise gatt_failure(133)
-
-    if failing == "settings":
-        proxy.fail_read(
-            SOUND, gatt_failure(133), drops_link=True
-        )  # supervision timeout
+    coordinator = await setup(hass, make_entry(hass))
+    if failing == "schedules":
+        proxy.services.add(SCHEDULE)
+        proxy.values[SCHEDULE] = bytes(31)
+        coordinator.timers.async_mark_due()
+        address = SCHEDULE
     else:
-        monkeypatch.setattr(link_module, "_read_schedules", lose_link)
+        coordinator.async_settings_due()
+        address = SOUND
+    proxy.fail_read(address, gatt_failure(133), drops_link=True)
 
     await coordinator.async_refresh()
     assert not coordinator.fresh  # one missed poll keeps the state

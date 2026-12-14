@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import voluptuous as vol
 from bleak.exc import BleakError
-from conftest import FakeProxy
+from conftest import FakeProxy, gatt_failure
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
@@ -17,7 +17,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
-from test_connection_mode import SOUND_READ, advance, kinds, make_entry, setup
+from test_connection_mode import advance, kinds, make_entry, setup
 
 from custom_components.dimplex_ble.const import (
     DOMAIN,
@@ -29,6 +29,9 @@ from custom_components.dimplex_ble.diagnostics import (
 )
 from custom_components.dimplex_ble.errors import HeaterUnavailableError
 from custom_components.dimplex_ble.protocol import (
+    SCHEDULE,
+    SETPOINT,
+    SOUND,
     DimplexProtocolError,
     SchedulePeriod,
     encode_schedule_day,
@@ -1113,48 +1116,97 @@ async def test_set_schedule_accepts_whole_degrees_as_floats(hass, fake_bt) -> No
     assert proxy.schedule[(3, 0)][7] == 21
 
 
+@pytest.mark.parametrize("att", [0x02, 0x06, 0x0A])
 async def test_a_failed_setting_read_does_not_starve_the_schedule_read(
-    hass, fake_bt
+    hass, fake_bt, att
 ) -> None:
-    """Codex review: a slow-setting GATT error must not hide the calendars."""
-    from custom_components.dimplex_ble.protocol import SOUND
-
     proxy = with_schedules(fake_bt.add())
-    proxy.fail_read(SOUND, BleakError("sound characteristic errored"))
+    proxy.fail_read(SOUND, gatt_failure(att))
 
     coordinator = await setup(hass, make_entry(hass))
 
-    # The failing setting never confirms, but the schedules still loaded.
-    assert len(schedule_writes(proxy)) == 21
-    assert coordinator.timers.weeks["user_timer"][0] is not None
-
-    # Sound is retried by the next poll; the schedules are in hand.
-    proxy.events.clear()
-    await coordinator.async_refresh()
-    assert proxy.events.count(SOUND_READ) == 1
-    assert schedule_writes(proxy) == []
+    assert coordinator.fresh
+    assert SOUND not in coordinator.settings
+    assert coordinator.timers.weeks["user_timer"][0]
 
 
+@pytest.mark.parametrize("att", [0x02, 0x06, 0x0A])
 async def test_a_schedule_read_failure_keeps_the_poll_and_retries(
-    hass, fake_bt
+    hass, fake_bt, freezer, att
 ) -> None:
-    """The snapshot and settings succeed; only the schedule read errors."""
-    from custom_components.dimplex_ble.protocol import SCHEDULE
-
     proxy = with_schedules(fake_bt.add())
-    proxy.fail_read(SCHEDULE, BleakError("schedule read errored"))
-
     coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    read_at = timers.read_at
+    assert read_at is not None
+    old_monday = timers.weeks["user_timer"][0]
+    assert old_monday
+    selector = encode_schedule_request(3, 0)
+    refusal = gatt_failure(att)
 
-    assert coordinator.last_update_success  # the poll still succeeded
-    assert coordinator.timers.weeks == {}  # nothing decoded, so nothing stored
+    def refuse_monday(address, payload):
+        if address == SCHEDULE:
+            if payload == selector:
+                proxy.fail_read(SCHEDULE, refusal)
+            else:
+                proxy.heal_read(SCHEDULE)
 
-    # Retried by the next poll, which now gets every programme.
+    proxy.on_write = refuse_monday
+    proxy.schedule[3, 0] = record(3, 0, "")
+    proxy.schedule[3, 1] = record(3, 1, "")
+    proxy.values[SETPOINT] = b"\x16\x00"
+    timers.async_mark_due()
+    freezer.tick(timedelta(seconds=1))
+    await coordinator.async_refresh()
+
+    assert coordinator.fresh
+    assert coordinator.data.setpoint_c == 22
+    assert timers.weeks["user_timer"][0] == old_monday
+    assert timers.weeks["user_timer"][1] == ()
+    assert timers.read_at == read_at
+
+    proxy.on_write = None
     proxy.heal_read(SCHEDULE)
     proxy.events.clear()
     await coordinator.async_refresh()
+
+    assert schedule_writes(proxy) == [selector]
+    assert timers.weeks["user_timer"][0] == ()
+    assert timers.read_at > read_at
+
+
+async def test_an_unclassified_schedule_read_error_fails_the_poll(
+    hass, fake_bt, freezer
+) -> None:
+    proxy = with_schedules(fake_bt.add())
+    coordinator = await setup(hass, make_entry(hass))
+    timers = coordinator.timers
+    old_weeks = timers.weeks
+    read_at = timers.read_at
+    assert read_at is not None
+
+    proxy.schedule[3, 0] = record(3, 0, "")
+    proxy.values[SETPOINT] = b"\x16\x00"
+    # The backend has not reported a disconnect when the read raises.
+    proxy.fail_read(SCHEDULE, BleakError("schedule read failed"))
+    timers.async_mark_due()
+    freezer.tick(timedelta(seconds=1))
+    await coordinator.async_refresh()
+
+    assert not coordinator.fresh
+    assert coordinator.data.setpoint_c == 21
+    assert timers.weeks == old_weeks
+    assert timers.read_at == read_at
+
+    proxy.heal_read(SCHEDULE)
+    proxy.events.clear()
+    await coordinator.async_refresh()
+
+    assert coordinator.fresh
+    assert coordinator.data.setpoint_c == 22
     assert len(schedule_writes(proxy)) == 21
-    assert coordinator.timers.weeks["user_timer"][0] is not None
+    assert timers.weeks["user_timer"][0] == ()
+    assert timers.read_at > read_at
 
 
 async def test_a_save_refused_for_another_reason_is_not_queued(hass, fake_bt) -> None:
@@ -1267,7 +1319,7 @@ async def test_restore_with_legacy_backup_and_optional_live_schedule(
         proxy.schedule[2, 0] = record(2, 0, "080015001505" + HOME[12:])
     else:
         proxy.schedule[2, 0] = record(2, 0, "080015001600" + HOME[12:])
-        proxy.fail_read((0, 0x1002), BleakError("schedule not read yet"))
+        proxy.fail_read(SCHEDULE, gatt_failure(0x02))
     entry = make_entry(hass)
     key = f"{DOMAIN}.{entry.entry_id}.schedules"
     hass_storage[key] = {
@@ -1285,7 +1337,7 @@ async def test_restore_with_legacy_backup_and_optional_live_schedule(
         assert not [w for w in schedule_writes(proxy) if w[0] == 1]
         assert proxy.schedule[2, 0][7:9] == b"\x15\x05"
     else:
-        proxy.heal_read((0, 0x1002))
+        proxy.heal_read(SCHEDULE)
         await coordinator.timers.async_restore("home_all_day")
         assert proxy.schedule[2, 0][7:9] == b"\x15\x00"
 

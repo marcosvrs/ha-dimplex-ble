@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import time
 from types import SimpleNamespace
 
 import pytest
@@ -51,6 +52,7 @@ from custom_components.dimplex_ble.protocol import (
     TRAC,
     UI_VERSION,
     DimplexProtocolError,
+    SchedulePeriod,
     gatt_uuid_candidates,
 )
 from custom_components.dimplex_ble.responder import async_arm, has_responder
@@ -261,15 +263,23 @@ async def test_optional_field_read_refusal_does_not_fail_snapshot(
 
 
 @pytest.mark.parametrize("address", [SOUND, SCHEDULE])
-@pytest.mark.parametrize("att", [0x05, None], ids=["auth", "timeout"])
-async def test_slow_reads_do_not_hide_auth_or_transport_errors(
-    hass, fake_bt, address, att
+@pytest.mark.parametrize(
+    "make_error",
+    [
+        pytest.param(lambda: gatt_failure(0x05), id="auth"),
+        pytest.param(lambda: gatt_failure(0x0E), id="unlikely-error"),
+        pytest.param(TimeoutError, id="timeout"),
+        pytest.param(lambda: BleakError("proxy read failed"), id="statusless"),
+    ],
+)
+async def test_slow_read_errors_fail_snapshot_on_a_live_link(
+    hass, fake_bt, address, make_error
 ) -> None:
     proxy = fake_bt.add()
     if address == SCHEDULE:
         proxy.services.add(SCHEDULE)
         proxy.values[SCHEDULE] = bytes(31)
-    error = TimeoutError() if att is None else gatt_failure(att)
+    error = make_error()
     proxy.fail_read(address, error)
 
     link = make_link(hass)
@@ -280,6 +290,7 @@ async def test_slow_reads_do_not_hide_auth_or_transport_errors(
 
     assert err.value.__cause__ is error
     assert proxy.events[-1] == "disconnect"
+    assert not link.connected
 
 
 async def test_responder_missing_blocks_pairing(hass, fake_bt) -> None:
@@ -1033,71 +1044,66 @@ async def test_read_then_write_returns_the_written_payload_unless_read_back(
     assert seen == [b"\x15\x00", b"\x15\x00"]
 
 
-async def test_a_failed_schedule_read_returns_no_schedules(
-    hass, fake_bt, monkeypatch
-) -> None:
-    fake_bt.add()
-
-    async def failing_schedules(client, programmes):
-        raise gatt_failure(0x0E)
-
-    monkeypatch.setattr(link_module, "_read_schedules", failing_schedules)
-
-    snapshot, _, schedules = await make_link(hass).async_snapshot(programmes=((1, 0),))
-
-    assert snapshot.model == "QRAD100E"
-    assert schedules == link_module.SchedulePoll({}, True)
-
-
-async def test_connected_schedule_day_failure_preserves_and_continues(
-    hass, fake_bt, monkeypatch
-) -> None:
+async def test_schedule_read_refusal_preserves_other_days(hass, fake_bt) -> None:
     proxy = fake_bt.add()
-    proxy.services.add((0, 0x1002))
-    proxy.values[(0, 0x1002)] = bytes(31)
-    proxy.schedule = {(1, day): bytes((0, 1, day)) + bytes(28) for day in (0, 2)}
-    original = link_module._read_schedule_day
-    reads = []
+    proxy.services.add(SCHEDULE)
+    proxy.values[SCHEDULE] = bytes(31)
+    proxy.schedule = {
+        (1, 0): bytes.fromhex("000100 070008001500") + bytes(22),
+        (1, 1): bytes.fromhex("000101 09000a001500") + bytes(22),
+        (1, 2): bytes.fromhex("000102 110016001400") + bytes(22),
+    }
 
-    async def read_day(client, programme, day):
-        reads.append((programme, day))
-        if day == 1:
-            raise gatt_failure(0x0E)
-        return await original(client, programme, day)
+    def select_day(address, payload):
+        if address == SCHEDULE:
+            if payload == b"\x00\x01\x01":
+                proxy.fail_read(SCHEDULE, gatt_failure(0x02))
+            else:
+                proxy.heal_read(SCHEDULE)
 
-    monkeypatch.setattr(link_module, "_read_schedule_day", read_day)
-    snapshot, _, schedules = await make_link(hass).async_snapshot(
+    proxy.on_write = select_day
+    _, _, schedules = await make_link(hass).async_snapshot(
         programmes=((1, 0), (1, 1), (1, 2))
     )
 
-    assert snapshot.model == "QRAD100E"
-    assert reads == [(1, 0), (1, 1), (1, 2)]
+    assert writes_to(proxy, SCHEDULE) == [
+        (b"\x00\x01\x00", True),
+        (b"\x00\x01\x01", True),
+        (b"\x00\x01\x02", True),
+    ]
     assert schedules.supported
-    assert schedules.schedules[1][0] == ()
-    assert schedules.schedules[1][1] is None
-    assert schedules.schedules[1][2] == ()
+    assert schedules.schedules[1][:3] == [
+        (SchedulePeriod(time(7), time(8), 21),),
+        None,
+        (SchedulePeriod(time(17), time(22), 20),),
+    ]
 
 
-async def test_disconnected_schedule_day_failure_stops_later_selectors(
-    hass, fake_bt, monkeypatch
+@pytest.mark.parametrize("selector_write", [False, True], ids=["link-lost", "write"])
+async def test_schedule_failure_stops_later_selectors(
+    hass, fake_bt, selector_write
 ) -> None:
-    fake_bt.add().services.add((0, 0x1002))
+    proxy = fake_bt.add()
+    proxy.services.add(SCHEDULE)
+    proxy.values[SCHEDULE] = bytes(31)
     link = make_link(hass)
-    original = link_module._read_schedule_day
-    reads = []
+    error = gatt_failure(0x02)
 
-    async def read_day(client, programme, day):
-        reads.append((programme, day))
-        if day == 1:
-            client.link_lost()
-            raise gatt_failure(0x0E)
-        return await original(client, programme, day)
+    if selector_write:
 
-    monkeypatch.setattr(link_module, "_read_schedule_day", read_day)
-    with pytest.raises(HeaterUnavailableError):
+        def fail_selection(address, _payload):
+            if address == SCHEDULE:
+                raise error
+
+        proxy.on_write = fail_selection
+    else:
+        proxy.fail_read(SCHEDULE, error, drops_link=True)
+
+    with pytest.raises(HeaterUnavailableError) as err:
         await link.async_snapshot(programmes=((1, 0), (1, 1), (1, 2)))
 
-    assert reads == [(1, 0), (1, 1)]
+    assert err.value.__cause__ is error
+    assert writes_to(proxy, SCHEDULE) == [(b"\x00\x01\x00", True)]
     assert not link.connected
 
 

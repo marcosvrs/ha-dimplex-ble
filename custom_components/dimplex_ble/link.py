@@ -86,7 +86,6 @@ CONNECT_TIMEOUT = 25.0
 OTA_SUBSCRIBE_WAIT_S = 2.0
 BOOST_STOP_SETTLE_S = 1.5
 _GATT_ERRORS = (BleakError, TimeoutError, OSError)
-_ATT_SECURITY_ERRORS = frozenset({0x05, 0x08, 0x0C, 0x0F})
 # ATT Read Not Permitted, Request Not Supported, and Attribute Not Found.
 _ATT_READ_REFUSALS = frozenset({0x02, 0x06, 0x0A})
 # Quiet time a heater needs after a link ends before it accepts a new one.
@@ -307,11 +306,6 @@ async def _read_optional(client: BaseBleakClient, address: GattAddress) -> bytes
         raise
 
 
-def _is_local_slow_read_error(client: BaseBleakClient, err: BleakError) -> bool:
-    """Keep earlier results for a connected slow read, but not a security failure."""
-    return client.is_connected and att_error_code(err) not in _ATT_SECURITY_ERRORS
-
-
 async def _write(
     client: BaseBleakClient,
     address: GattAddress,
@@ -415,14 +409,7 @@ async def _read_schedules(
         return SchedulePoll({}, False)
     schedules: dict[int, WeekSchedule] = {}
     for programme, day in pairs:
-        try:
-            periods = await _read_schedule_day(client, programme, day)
-        except BleakError as err:
-            if not _is_local_slow_read_error(client, err):
-                raise
-            # A connected selector failure is local to this day; keep earlier
-            # results and continue trying the remaining selectors.
-            continue
+        periods = await _read_schedule_day(client, programme, day)
         week = schedules.setdefault(programme, [None] * SCHEDULE_DAYS)
         week[day] = periods
     return SchedulePoll(schedules, True)
@@ -541,19 +528,6 @@ class HeaterLink:
                 return seen.ble_device
         return None
 
-    def _log_read_failure(self, what: str, err: BaseException) -> None:
-        """Log a non-fatal slow-read failure (the snapshot still succeeded)."""
-        # pragma: no mutate start
-        _LOGGER.debug(
-            "GATT %s %s read failed att=%s %s: %s",
-            self.address,
-            what,
-            att_error_code(err),
-            type(err).__name__,
-            err,
-        )
-        # pragma: no mutate end
-
     async def async_snapshot(
         self,
         settings: tuple[GattAddress, ...] = (),
@@ -561,23 +535,12 @@ class HeaterLink:
     ) -> tuple[HeaterSnapshot, dict[GattAddress, bytes | None], SchedulePoll]:
         """Read the snapshot and any due schedules in one operation."""
         started = time.monotonic()
-        values: dict[GattAddress, bytes | None] = {}
-        schedules = SchedulePoll({}, True)
         async with self._operation("snapshot") as client:
             snapshot = await _read_snapshot(client)
-            try:
-                for address in settings:
-                    values[address] = await _read_optional(client, address)
-            except BleakError as err:
-                if not _is_local_slow_read_error(client, err):
-                    raise
-                self._log_read_failure("settings", err)
-            try:
-                schedules = await _read_schedules(client, programmes)
-            except BleakError as err:
-                if not _is_local_slow_read_error(client, err):
-                    raise
-                self._log_read_failure("schedules", err)
+            values = {
+                address: await _read_optional(client, address) for address in settings
+            }
+            schedules = await _read_schedules(client, programmes)
         _LOGGER.debug(
             "GATT %s snapshot+settings ok %.2fs",
             self.address,
