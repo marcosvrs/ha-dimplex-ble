@@ -99,6 +99,24 @@ async def test_energy_increases_on_a_timer_between_polls(hass, fake_bt, clock) -
     assert_counted_seconds(hass, 60)
 
 
+async def test_fractional_seconds_count_at_the_published_resolution(
+    hass, fake_bt, clock
+) -> None:
+    heater(fake_bt)
+    await setup(hass)
+    started_at = clock.now
+
+    clock.now += 0.5
+    await tick(hass)
+    assert float(energy(hass).state) == 0.000069
+
+    # At 500 W, 2.25 s is exactly halfway between two published values.
+    # Use a duration just above that boundary to test rounding to six places.
+    clock.now = started_at + 2.2500003
+    await tick(hass)
+    assert float(energy(hass).state) == 0.000313
+
+
 async def test_unchanged_polls_keep_energy_increasing(hass, fake_bt, clock) -> None:
     heater(fake_bt)
     heater_coordinator = await setup(hass)

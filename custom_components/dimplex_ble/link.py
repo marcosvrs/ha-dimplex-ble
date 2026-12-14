@@ -328,13 +328,13 @@ async def _write(
 
 
 async def _check_away_deadline(client: BaseBleakClient, until: datetime) -> None:
-    """Compare the encoded deadline to freshly sampled heater and host minutes."""
+    """Compare the minute-aligned deadline to the live heater and host clocks."""
     clock = parse_clock_record(await _read_optional(client, CLOCK))
     if clock is None:
         raise CommandCheckError("away_clock_unavailable")
     heater_minute, _ = clock
-    host_minute = dt_util.now().replace(second=0, microsecond=0, tzinfo=None)
-    if until <= max(heater_minute, host_minute):
+    host_now = dt_util.now().replace(tzinfo=None)
+    if until <= max(heater_minute, host_now):
         raise CommandCheckError("invalid_away_until")
 
 
@@ -639,16 +639,16 @@ class HeaterLink:
                 target = current[2]
             payload = encode_away_mode(True, until, target)
 
-            remaining = 0
+            boosting = False
             if _find_characteristic(client, BOOST_REMAINING) is not None:
                 count = parse_boost_minutes(
                     await _read_optional(client, BOOST_REMAINING)
                 )
                 if count is None:
                     raise CommandCheckError("boost_state_unavailable")
-                remaining = count
+                boosting = bool(count)
             await _check_away_deadline(client, until)
-            if remaining:
+            if boosting:
                 await _stop_boost(client, on_write=on_boost_stop)
                 await _check_away_deadline(client, until)
 

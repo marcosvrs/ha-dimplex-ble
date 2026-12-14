@@ -455,6 +455,7 @@ async def test_install_rejects_a_cached_installed_version(
             "update", "install", {"entity_id": entity_id(hass)}, blocking=True
         )
 
+    assert raised.value.translation_domain == DOMAIN
     assert raised.value.translation_key == "firmware_version_unverified"
     state = hass.states.get(entity_id(hass))
     assert state.attributes["installed_version"] == "1.7"

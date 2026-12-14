@@ -208,14 +208,13 @@ class DimplexEstimatedEnergySensor(DimplexEntity, RestoreSensor):
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
     _attr_suggested_display_precision = 3
+    _sampled_at: float | None = None
+    _watts: float | None = None
 
     def __init__(self, coordinator: DimplexCoordinator) -> None:
         """Start from zero until the stored total is restored."""
         super().__init__(coordinator)
         self._total_kwh = 0.0
-        self._sampled_at: float | None = None
-        self._watts: float | None = None
-        self._counted_at = monotonic()
 
     async def async_added_to_hass(self) -> None:
         """Restore the total, then count on every poll and every minute."""

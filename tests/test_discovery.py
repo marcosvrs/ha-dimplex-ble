@@ -38,6 +38,7 @@ def test_recognizes_supported_panel_heater_names(name: str) -> None:
         synthetic_local_name((65, 76), "12A4"),
         synthetic_local_name((65, 76), "A234"),
         synthetic_local_name((65, 77), "١٢٣٤<Dimplex>"),
+        synthetic_local_name((65, 77), "١234<Dimplex>"),
         "QRAD100E<Dimplex>extra",
         # Other Dimplex products also advertise the suffix.
         "heater<Dimplex>",

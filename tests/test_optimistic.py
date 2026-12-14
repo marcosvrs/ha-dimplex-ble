@@ -784,6 +784,43 @@ async def test_a_poll_while_boost_ends_teaches_nothing(hass) -> None:
     assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) is None
 
 
+async def test_a_poll_during_boost_stop_for_away_does_not_teach_its_target(
+    hass,
+) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=MANUAL, setpoint=21),
+        report(mode_hex=MANUAL, setpoint=25, boost_minutes_left=30),
+    )
+    link.boost_running = True
+    link.gate.set()
+    link.snapshot_gate = release_poll = asyncio.Event()
+    stopping = asyncio.Event()
+    finish_stop = asyncio.Event()
+    end_boost = link.async_end_boost
+
+    async def stop_boost() -> None:
+        await end_boost()
+        stopping.set()
+        await finish_stop.wait()
+
+    link.async_end_boost = stop_boost
+    away = hass.async_create_task(coordinator.async_set_away_mode(until=UNTIL))
+    await stopping.wait()
+    link.snapshot = report(mode_hex=MANUAL, setpoint=25)
+    poll = await started(hass, coordinator.async_refresh())
+    finish_stop.set()
+    await away
+    release_poll.set()
+    await poll
+
+    # Even though the poll showed 25 after Boost ended, the next switch back
+    # to Manual should show the target reported before Boost.
+    link.snapshot = report(mode_hex=ECO.hex(), setpoint=18)
+    await coordinator.async_refresh()
+    assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) == 21
+
+
 async def test_an_unknown_boost_counter_teaches_nothing(hass) -> None:
     coordinator, link = await polled(
         hass,

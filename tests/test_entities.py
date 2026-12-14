@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,10 +10,12 @@ import pytest
 from homeassistant.components.climate import ClimateEntityFeature, HVACAction, HVACMode
 from homeassistant.components.climate.const import PRESET_AWAY
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
-from homeassistant.core import State
+from homeassistant.core import State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.entity_component import EntityComponent
+from homeassistant.helpers.event import async_track_state_report_event
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.dimplex_ble.climate import TARGET_CHECK, DimplexClimate
 from custom_components.dimplex_ble.const import (
@@ -697,7 +700,7 @@ async def test_rule_climate_auto_target_needs_no_setpoint(hass) -> None:
 async def test_rule_climate_rechecks_the_auto_programme_target_every_minute(
     hass, monkeypatch
 ) -> None:
-    """A schedule boundary publishes Auto telemetry without a restorable target."""
+    """Only a schedule boundary reports new Auto telemetry to Home Assistant."""
     from datetime import time
 
     from custom_components.dimplex_ble.protocol import SchedulePeriod
@@ -706,48 +709,42 @@ async def test_rule_climate_rechecks_the_auto_programme_target_every_minute(
         hass, data=snapshot(mode_hex="010300000000", setpoint=20)
     )
     entity = DimplexClimate(coordinator)
-    coordinator.last_update_success = True
     coordinator.settings[(0, 0x1016)] = b"\x01\x09"
     coordinator.timers.weeks["user_timer"] = [
         (SchedulePeriod(time(8), time(9), 20),)
     ] * 7
-    now = dt_util.now().replace(hour=9, minute=0, second=0, microsecond=0)
+    coordinator.update_interval = None
+    now = dt_util.now().replace(hour=8, minute=58, second=0, microsecond=0)
     monkeypatch.setattr(coordinator, "_heater_time", lambda _now: now)
-    written = []
-    monkeypatch.setattr(
-        entity,
-        "async_write_ha_state",
-        lambda: written.append(entity.extra_state_attributes),
-    )
-    entity._shown_target = None
-    entity._shown_programme_target = 20.0
+    component = EntityComponent(logging.getLogger(__name__), "climate", hass)
+    await component.async_add_entities([entity])
+    entity_id = entity.entity_id
+    reports = []
 
-    entity._async_check_target(dt_util.now())
-    assert written == [{"programme_target_temperature": 9.0}]
+    @callback
+    def record_report(event):
+        reports.append(event)
 
-    entity._async_check_target(dt_util.now())
-    assert written == [{"programme_target_temperature": 9.0}]
+    unsubscribe = async_track_state_report_event(hass, entity_id, record_report)
+    try:
+        state = hass.states.get(entity_id)
+        assert state.attributes["programme_target_temperature"] == 20.0
+        assert state.attributes.get("temperature") is None
 
+        fired_at = dt_util.utcnow()
+        for hour, minute, expected in ((8, 59, 20.0), (9, 0, 9.0), (9, 1, 9.0)):
+            now = now.replace(hour=hour, minute=minute)
+            fired_at += TARGET_CHECK * 2
+            async_fire_time_changed(hass, fired_at)
+            await hass.async_block_till_done(wait_background_tasks=True)
 
-async def test_rule_climate_starts_the_minute_check_when_added(hass) -> None:
-    from unittest.mock import patch
-
-    _, coordinator = make_coordinator(
-        hass, data=snapshot(mode_hex="010300000000", setpoint=8)
-    )
-    coordinator.settings[(0, 0x1016)] = b"\x01\x08"
-    entity = DimplexClimate(coordinator)
-    entity.hass = hass
-    with patch(
-        "custom_components.dimplex_ble.climate.async_track_time_interval"
-    ) as track:
-        await entity.async_added_to_hass()
-
-    assert entity._shown_target is None
-    assert entity._shown_programme_target == 8.0
-    assert track.call_args.args == (hass, entity._async_check_target, TARGET_CHECK)
-    for remove in entity._on_remove or []:
-        remove()
+            state = hass.states.get(entity_id)
+            assert state.attributes["programme_target_temperature"] == expected
+            assert state.attributes.get("temperature") is None
+            assert not reports
+    finally:
+        unsubscribe()
+        await entity.async_remove()
 
 
 async def test_rule_climate_auto_resumes_the_last_schedule(hass) -> None:

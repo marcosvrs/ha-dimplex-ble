@@ -98,26 +98,27 @@ SLOW_SETTINGS: dict[GattAddress, Callable[[bytes | None], object | None]] = {
 def whole_degrees(value: object, low: float, high: float) -> int:
     """Return ``value`` rounded to whole degrees within range, or refuse it."""
     if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not isfinite(value)
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and isfinite(value)
     ):
-        raise ServiceValidationError(
-            translation_domain=DOMAIN,
-            translation_key="invalid_setpoint",
-            translation_placeholders={"min": str(low), "max": str(high)},
-        )
-    rounded = round(value)
-    # Unit conversion through HA can leave a tiny binary-float error around an
-    # integer Celsius value. Permit only that representation error, not a real
-    # fractional degree.
-    if abs(value - rounded) > 1e-12 or not low <= rounded <= high:
-        raise ServiceValidationError(
-            translation_domain=DOMAIN,
-            translation_key="invalid_setpoint",
-            translation_placeholders={"min": str(low), "max": str(high)},
-        )
-    return int(rounded)
+        rounded = round(value)
+        # HA's unit conversion may leave a binary-float error, not a real
+        # fractional degree.
+        if abs(value - rounded) <= 1e-12 and low <= rounded <= high:
+            return rounded
+    raise ServiceValidationError(
+        translation_domain=DOMAIN,
+        translation_key="invalid_setpoint",
+        translation_placeholders={"min": str(low), "max": str(high)},
+    )
+
+
+def _timer_programme(operating_mode_hex: str | None) -> str | None:
+    mode = heating_mode_of(operating_mode_hex)
+    if mode == "timer":
+        return PRESET_USER_TIMER
+    return mode if mode in TIMER_MODE_KEYS else None
 
 
 class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
@@ -244,7 +245,7 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             # Short Boost can leave the preceding 0/1 byte in place (audit C5).
             snapshot = dataclasses.replace(snapshot, advance_active=None)
         self._polled_advance = (
-            self._advance_scope(snapshot.operating_mode_hex)
+            (_timer_programme(snapshot.operating_mode_hex), self._heater_time())
             if snapshot.advance_active
             else None
         )
@@ -517,13 +518,6 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             local += timedelta(seconds=offset)
         return local
 
-    def _advance_scope(
-        self, operating_mode_hex: str | None
-    ) -> tuple[str | None, datetime]:
-        mode = heating_mode_of(operating_mode_hex)
-        programme = PRESET_USER_TIMER if mode == "timer" else mode
-        return programme, self._heater_time()
-
     def advance_is_on(self, *, heater_time: datetime | None = None) -> bool:
         """Return whether the Advance report still applies to this timer interval."""
         data = self.data
@@ -532,10 +526,9 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         sample = self._advance_sample
         if sample is None or "advance_active" in self._requested:
             return True  # no timer sample to age, or still showing a request
-        mode = heating_mode_of(data.operating_mode_hex)
-        if mode not in TIMER_MODE_KEYS:
+        programme = _timer_programme(data.operating_mode_hex)
+        if programme is None:
             return True  # retain the device flag outside timer programmes
-        programme = PRESET_USER_TIMER if mode == "timer" else mode
         sampled_programme, sampled_at = sample
         if programme != sampled_programme:
             return False
@@ -581,12 +574,12 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         data = self.data
         if data is None:
             return None
-        mode = heating_mode_of(data.operating_mode_hex)
-        if mode not in TIMER_MODE_KEYS:
+        programme = _timer_programme(data.operating_mode_hex)
+        if programme is None:
             return data.setpoint_c
         setback = self.settings.get(SETBACK)
         held = parse_setback_temperature(setback) if parse_setback(setback) else None
-        week = self.timers.weeks.get(PRESET_USER_TIMER if mode == "timer" else mode)
+        week = self.timers.weeks.get(programme)
         local = self._heater_time(now)
         periods = week[local.weekday()] if week else None
         if periods is None:  # programme not read yet: the heater's own value
@@ -675,10 +668,8 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         """
         async with self._away_lock:
             data = self.data
-            mode = heating_mode_of(data.operating_mode_hex) if data else None
-            if enabled and (
-                data is None or data.away_active or mode not in TIMER_MODE_KEYS
-            ):
+            programme = _timer_programme(data.operating_mode_hex) if data else None
+            if enabled and (data is None or data.away_active or programme is None):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="advance_requires_timer"
                 )
@@ -686,8 +677,8 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 await self.async_command(
                     self.link.async_write(ADVANCE_HEATING, bytes((int(enabled),)))
                 )
-                if enabled and isinstance(data, HeaterSnapshot):
-                    self._advance_sample = self._advance_scope(data.operating_mode_hex)
+                if enabled:
+                    self._advance_sample = programme, self._heater_time()
         await self.async_request_refresh()
 
     @property
@@ -843,10 +834,10 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
     async def async_set_away_mode(self, *, until: datetime | None = None) -> None:
         """Start Away until ``until`` (or the last return time still ahead)."""
         async with self._away_lock:
-            now = dt_util.now().replace(tzinfo=None, second=0, microsecond=0)
+            now = dt_util.now().replace(tzinfo=None)
             data = self.data
             if until is None and data is not None and data.away_until is not None:
-                if data.away_until > now:
+                if data.away_until.replace(second=0, microsecond=0) > now:
                     until = data.away_until
             if until is None:
                 raise ServiceValidationError(

@@ -44,6 +44,7 @@ def _link(client):
     return SimpleNamespace(
         address=ADDRESS,
         source=PROXY,
+        clock_offset_s=None,
         async_write=async_write,
         async_read=async_read,
         async_read_then_write=async_read_then_write,

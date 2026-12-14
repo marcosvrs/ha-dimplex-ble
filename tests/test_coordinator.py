@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -30,6 +30,7 @@ from custom_components.dimplex_ble.coordinator import (
 )
 from custom_components.dimplex_ble.errors import (
     CharacteristicError,
+    CommandCheckError,
     HeaterAuthError,
     HeaterUnavailableError,
 )
@@ -291,16 +292,57 @@ async def test_boost_without_a_snapshot_is_refused(hass) -> None:
     assert link.writes == []
 
 
-async def test_away_after_boost_shows_boost_ended(hass) -> None:
-    coordinator, link = make(hass, snapshot(boost_minutes_left=30))
-    link.boost_running = True
+@pytest.mark.parametrize(
+    ("reported_minutes", "running", "shown_minutes"),
+    [(None, True, 0), (30, False, 0), (None, False, None)],
+)
+async def test_away_reconciles_boost_with_the_heater(
+    hass, reported_minutes, running, shown_minutes
+) -> None:
+    coordinator, link = make(hass, snapshot(boost_minutes_left=reported_minutes))
+    link.boost_running = running
     coordinator.async_request_refresh = AsyncMock()
 
     await coordinator.async_set_away_mode(until=datetime(2099, 1, 1, 8, 0))
 
-    assert link.writes[0] == (BOOST_REMAINING, b"\x00\x00")
-    assert coordinator.data.boost_minutes_left == 0
+    assert ((BOOST_REMAINING, b"\x00\x00") in link.writes) is running
+    assert coordinator.data.boost_minutes_left == shown_minutes
     assert coordinator.data.away_active is True
+
+
+@pytest.mark.parametrize(
+    ("failure", "stopped_boost"),
+    [("invalid_away_until", True), ("away_not_confirmed", False)],
+)
+async def test_an_away_error_reports_what_the_heater_kept(
+    hass, failure, stopped_boost
+) -> None:
+    coordinator, link = make(
+        hass, snapshot(away_active=False, boost_minutes_left=30 if stopped_boost else 0)
+    )
+    until = datetime(2099, 1, 1, 8)
+
+    async def start_away(_until, _target, *, on_boost_stop):
+        if stopped_boost:
+            on_boost_stop()
+            await link.async_end_boost()
+        # A deadline rejected after stopping Boost leaves Away inactive. An
+        # unconfirmed Away write can nevertheless have reached the heater.
+        link.snapshot = snapshot(
+            boost_minutes_left=0,
+            away_active=not stopped_boost,
+            away_until=until if not stopped_boost else None,
+        )
+        raise CommandCheckError(failure)
+
+    link.async_start_away = start_away
+    with pytest.raises(HomeAssistantError) as err:
+        await coordinator.async_set_away_mode(until=until)
+
+    domain_error(err, failure)
+    assert coordinator.data.boost_minutes_left == 0
+    assert coordinator.data.away_active is not stopped_boost
+    assert coordinator.data.away_until == (None if stopped_boost else until)
 
 
 @pytest.mark.parametrize("advance_byte", [b"\x00", b"\x01"])
@@ -456,16 +498,28 @@ async def test_fahrenheit_services_accept_only_whole_celsius_degrees(
     entities = await given_paired_heater(hass, fake_bt, proxy, heater)
 
     await when_service(
-        hass, domain, service, entity_id=entities[entity], **{field: 69.8}
-    )  # 21 °C, with conversion noise
-    assert getattr(heater, heater_attribute) == 21
+        hass, domain, service, entity_id=entities[entity], **{field: 71.6}
+    )  # 22 °C, with conversion noise below the integer
+    assert getattr(heater, heater_attribute) == 22
 
     with pytest.raises(ServiceValidationError) as err:
         await when_service(
-            hass, domain, service, entity_id=entities[entity], **{field: 70.7}
-        )  # 21.5 °C is a real fractional target
+            hass, domain, service, entity_id=entities[entity], **{field: 72.5}
+        )  # 22.5 °C is a real fractional target
     domain_error(err, "invalid_setpoint")
-    assert getattr(heater, heater_attribute) == 21
+    assert err.value.translation_placeholders == {"min": "5.0", "max": "30.0"}
+    assert getattr(heater, heater_attribute) == 22
+
+
+async def test_a_boolean_target_reports_the_temperature_range(hass) -> None:
+    coordinator, link = make(hass, snapshot(minimum=7, maximum=28))
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.async_set_target(True)
+
+    domain_error(err, "invalid_setpoint")
+    assert err.value.translation_placeholders == {"min": "7", "max": "28"}
+    assert link.writes == []
 
 
 async def test_snapshot_age_is_published_on_equal_polls_and_recovery(
@@ -596,8 +650,9 @@ async def test_away_temperature_needs_away_still_running_on_the_heater(
     assert link.writes == []
 
 
-async def test_a_return_time_reached_now_is_not_reused(hass) -> None:
-    coordinator, link = make(hass, snapshot(away_active=False, away_until=NOW))
+@pytest.mark.parametrize("cached", [NOW, NOW + timedelta(seconds=30, milliseconds=500)])
+async def test_a_return_time_in_the_current_minute_is_not_reused(hass, cached) -> None:
+    coordinator, link = make(hass, snapshot(away_active=False, away_until=cached))
     with patch.object(
         dt_util, "now", return_value=NOW.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
     ):
@@ -618,6 +673,31 @@ async def test_away_until_now_is_refused(hass) -> None:
 
     domain_error(err, "invalid_away_until")
     assert link.writes == []
+
+
+@pytest.mark.parametrize(
+    ("year", "encoded_year"),
+    [(1999, None), (2000, 0), (2255, 255), (2256, None)],
+)
+async def test_away_with_no_snapshot_uses_the_encodable_year_range(
+    hass, year, encoded_year
+) -> None:
+    coordinator, link = make(hass)
+    coordinator.async_request_refresh = AsyncMock()
+    until = datetime(year, 1, 2, 8, 35, 59)
+    now = datetime(1999, 1, 1, tzinfo=dt_util.get_default_time_zone())
+
+    with patch.object(dt_util, "now", return_value=now):
+        if encoded_year is None:
+            with pytest.raises(ServiceValidationError) as err:
+                await coordinator.async_set_away_mode(until=until)
+            domain_error(err, "invalid_away_until")
+            assert link.writes == []
+        else:
+            await coordinator.async_set_away_mode(until=until)
+            assert link.writes == [
+                (AWAY_MODE, bytes((1, encoded_year, 1, 2, 35, 8, 7)))
+            ]
 
 
 @pytest.mark.parametrize("away_target", [18, 12])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, tzinfo
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from bleak.exc import BleakError
@@ -67,6 +68,10 @@ def test_encode_matches_configr_and_the_heater_it_set() -> None:
 def test_parse_reads_local_minutes_and_dst() -> None:
     assert parse_clock_record(SLOW_HEATER) == (datetime(2026, 11, 25, 1, 14), False)
     assert parse_clock_record(NOW_BYTES) == (datetime(2026, 11, 25, 3, 31), True)
+    assert parse_clock_record(bytes((20, 99, 12, 31, 23, 59, 0))) == (
+        datetime(2099, 12, 31, 23, 59),
+        False,
+    )
 
 
 @pytest.mark.parametrize(
@@ -187,21 +192,29 @@ async def test_an_ack_does_not_confirm_clock_sync(
             proxy.values[CLOCK] = readback
 
     proxy.on_write = on_write
-    caplog.set_level(logging.INFO, "custom_components.dimplex_ble.link")
+    caplog.set_level(logging.DEBUG, "custom_components.dimplex_ble.link")
     coordinator = await setup(hass, make_entry(hass))
 
     assert [e[0] for e in clock_events(proxy)] == ["read", "write", "read"]
     assert coordinator.last_update_success
     assert coordinator.link.clock_offset_s == offset
     assert not any("Set the clock of" in message for message in caplog.messages)
+    reason = (
+        "readback unreadable"
+        if readback == b"\x00"
+        else "readback did not confirm the write"
+    )
+    assert f"CLOCK {ADDRESS} {reason}" in caplog.messages
 
 
 @pytest.mark.parametrize("heater_advanced", [False, True])
 async def test_clock_confirmation_measures_again_after_host_minute_rollover(
     hass, fake_bt, monkeypatch, caplog, heater_advanced
 ) -> None:
-    next_minute = NOW.replace(second=0) + timedelta(minutes=1)
-    times = iter((NOW, next_minute))
+    now = NOW.replace(tzinfo=ZoneInfo("Australia/Sydney"))
+    assert now.dst() == timedelta(hours=1)
+    next_minute = now.replace(second=0, microsecond=500_000) + timedelta(minutes=1)
+    times = iter((now, next_minute))
     monkeypatch.setattr(
         link_module, "dt_util", SimpleNamespace(now=lambda: next(times))
     )

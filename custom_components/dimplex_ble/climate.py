@@ -93,7 +93,6 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
     _attr_precision = PRECISION_TENTHS
     # The schedule Auto resumes; updated whenever the heater reports one.
     _last_schedule = PRESET_USER_TIMER
-    _shown_target: float | None = None
     _shown_programme_target: float | None = None
 
     def __init__(self, coordinator: DimplexCoordinator) -> None:
@@ -149,7 +148,6 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        self._shown_target = self.native_target_temperature
         self._shown_programme_target = self._programme_target_temperature
         # Auto's target follows the clock (a period ends with an unchanged
         # snapshot, which notifies nobody): recheck it every minute.
@@ -168,13 +166,8 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
     @callback
     def _async_check_target(self, now: datetime) -> None:
         del now
-        target = self.native_target_temperature
         programme_target = self._programme_target_temperature
-        if self.available and (
-            target != self._shown_target
-            or programme_target != self._shown_programme_target
-        ):
-            self._shown_target = target
+        if self.available and programme_target != self._shown_programme_target:
             self._shown_programme_target = programme_target
             self.async_write_ha_state()
 
@@ -182,7 +175,6 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
     def _handle_coordinator_update(self) -> None:
         """Remember the last schedule so Auto resumes it."""
         self._remember_schedule()
-        self._shown_target = self.native_target_temperature
         self._shown_programme_target = self._programme_target_temperature
         super()._handle_coordinator_update()
 

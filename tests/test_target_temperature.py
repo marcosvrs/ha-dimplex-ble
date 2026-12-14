@@ -7,6 +7,7 @@ from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry
 from test_entities import snapshot
@@ -76,9 +77,19 @@ async def read_advance(
     await heater.async_refresh()
 
 
-async def test_advance_expires_at_next_period_boundary(hass, freezer) -> None:
-    heater = timer(hass, setback=b"\x00\x08", setpoint=20)
-    heater.timers.weeks["user_timer"][THURSDAY] = (
+@pytest.mark.parametrize(
+    ("mode", "programme"),
+    [
+        (USER_TIMER, "user_timer"),
+        (UNKNOWN_TIMER, "user_timer"),
+        ("0102", PRESET_HOME_ALL_DAY),
+    ],
+)
+async def test_advance_expires_at_next_period_boundary(
+    hass, freezer, mode, programme
+) -> None:
+    heater = timer(hass, setback=b"\x00\x08", mode=mode, setpoint=20)
+    heater.timers.weeks.setdefault(programme, [None] * 7)[THURSDAY] = (
         *MORNING,
         SchedulePeriod(time(7, 30), time(9), 23),
     )
@@ -98,10 +109,11 @@ async def test_advance_expires_at_next_period_boundary(hass, freezer) -> None:
     assert heater.target_temperature_c(at(10)) is None
 
 
+@pytest.mark.parametrize("confirm", [True, False], ids=["readback", "missed-readback"])
 async def test_reenabling_advance_shows_then_confirms_the_new_interval(
-    hass, freezer
+    hass, freezer, confirm
 ) -> None:
-    heater = timer(hass, setback=b"\x00\x08", setpoint=22)
+    heater = timer(hass, setback=b"\x00\x08", mode=UNKNOWN_TIMER, setpoint=22)
     heater.timers.weeks["user_timer"][THURSDAY] = (
         SchedulePeriod(time(5), time(6), 19),
         *MORNING,
@@ -122,13 +134,15 @@ async def test_reenabling_advance_shows_then_confirms_the_new_interval(
         # The accepted request belongs to the new interval even before readback.
         assert switch.is_on is True
         assert heater.target_temperature_c() == 22
+        if not confirm:
+            raise HeaterUnavailableError("away")
         return confirmed, {}, SchedulePoll({}, True)
 
     heater.link.async_write = AsyncMock(side_effect=write)
     heater.link.async_snapshot.side_effect = refresh
     await switch.async_turn_on()
     assert switch.is_on is True
-    assert heater.target_temperature_c() == 24
+    assert heater.target_temperature_c() == (24 if confirm else 22)
 
     freezer.move_to(at(6, 15))
     assert switch.is_on is False
@@ -289,7 +303,6 @@ async def test_auto_without_a_programme_read_shows_nothing(hass) -> None:
     assert heater.target_temperature_c(at(6, 30)) is None
     unknown = timer(hass, setback=None, mode=UNKNOWN_TIMER, setpoint=20)
     assert unknown.target_temperature_c(at(6, 30)) == 20  # read as User Timer
-    assert unknown.target_temperature_c() in (20, None)  # now: any time of day
 
 
 async def test_home_all_day_follows_its_own_programme(hass) -> None:
