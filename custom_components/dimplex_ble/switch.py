@@ -176,6 +176,11 @@ class DimplexAdvanceSwitch(_DimplexBooleanSettingSwitch):
     _setting_address = ADVANCE_HEATING
     _snapshot_attribute = "advance_active"
 
+    @property
+    def is_on(self) -> bool:
+        """Return the Advance state for the current timer interval."""
+        return self.coordinator.advance_is_on()
+
     async def _async_set_setting(self, enabled: bool) -> None:
         """Start Advance only in a timer preset; checked by the coordinator."""
         await self.coordinator.async_set_advance(enabled)

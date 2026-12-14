@@ -144,8 +144,8 @@ class HeaterSnapshot:
 
 def gatt_uuid_candidates(
     group: int, characteristic: int
-) -> tuple[tuple[str, str], tuple[str, str]]:
-    """Return standard and GDHV UUID pairs, preferring the Bluetooth SIG base."""
+) -> tuple[tuple[str, str], ...]:
+    """Return observed UUID pairs in preference order."""
     standard = (
         f"00000000-000{group}-1000-8000-00805f9b34fb",
         f"0000{characteristic:04x}-0000-1000-8000-00805f9b34fb",
@@ -156,6 +156,12 @@ def gatt_uuid_candidates(
         f"00000000-{service_group}-{vendor_base}",
         f"0000{characteristic:04x}-{service_group}-{vendor_base}",
     )
+    if group == 0:
+        null_group = (
+            "00000000-0000-0000-0000-000000000000",
+            standard[1],
+        )
+        return null_group, standard, gdhv
     return standard, gdhv
 
 
@@ -652,14 +658,15 @@ def encode_clock(now: datetime) -> bytes:
     )
 
 
-def parse_clock(value: bytes | None) -> datetime | None:
-    """Decode the heater clock as a naive local time, or ``None`` when invalid."""
+def parse_clock_record(value: bytes | None) -> tuple[datetime, bool] | None:
+    """Decode the heater's naive local minute and DST flag, or reject the record."""
     if value is None or len(value) != CLOCK_PAYLOAD_LENGTH:
         return None
-    if value[0] != CLOCK_CENTURY:
+    century, year, month, day, hour, minute, dst = value
+    if century != CLOCK_CENTURY or year > 99 or dst not in (0, 1):
         return None
     try:
-        return datetime(2000 + value[1], value[2], value[3], value[4], value[5])
+        return datetime(100 * century + year, month, day, hour, minute), bool(dst)
     except ValueError:
         return None
 

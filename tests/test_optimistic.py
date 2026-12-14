@@ -14,7 +14,7 @@ from bleak.exc import BleakError
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant.common import MockConfigEntry
 from test_connection_mode import make_entry, setup
-from test_coordinator import FakeLink, no_boost_settle  # noqa: F401 (autouse)
+from test_coordinator import FakeLink
 from test_entities import snapshot
 
 from custom_components.dimplex_ble.climate import DimplexClimate
@@ -285,6 +285,16 @@ class GatedLink(FakeLink):
         await self._wait("write_many")
         await super().async_write_many(writes)
 
+    async def async_end_boost(self):
+        await self._wait("end_boost")
+        await super().async_end_boost()
+
+    async def async_start_away(self, until, fallback_target, *, on_boost_stop):
+        await self._wait("start_away")
+        return await super().async_start_away(
+            until, fallback_target, on_boost_stop=on_boost_stop
+        )
+
     async def async_read_then_write(self, address, build, *, read_back=False):
         await self._wait("read_then_write")
         return await super().async_read_then_write(address, build, read_back=read_back)
@@ -355,11 +365,11 @@ async def test_leaving_auto_shows_manual_at_the_new_target(hass) -> None:
     )
 
 
-async def test_a_mode_change_shows_boost_ended(hass) -> None:
+async def test_a_mode_change_shows_boost_ended_only_after_confirmation(hass) -> None:
     coordinator, link = gated(hass, snapshot(mode_hex=MANUAL, boost_minutes_left=30))
     task = await started(hass, coordinator.async_set_heating_mode(ECO))
     assert coordinator.data.operating_mode_hex == ECO.hex()
-    assert coordinator.data.boost_minutes_left == 0
+    assert coordinator.data.boost_minutes_left == 30
     link.fail["write_many"] = HeaterUnavailableError("gone")
     link.gate.set()
     with pytest.raises(HomeAssistantError):
@@ -382,27 +392,32 @@ async def test_a_mode_change_shows_away_left(hass) -> None:
     assert link.writes[0][0][0] == AWAY_MODE
 
 
-async def test_starting_away_shows_it_and_boost_ended(hass) -> None:
+async def test_starting_away_waits_for_confirmation_before_showing_it(hass) -> None:
     coordinator, link = gated(
         hass, snapshot(mode_hex=MANUAL, away_active=False, boost_minutes_left=30)
     )
+    link.boost_running = True
     task = await started(hass, coordinator.async_set_away_mode(until=UNTIL))
-    assert coordinator.data.away_active is True
-    assert coordinator.data.away_until == UNTIL
-    assert coordinator.data.boost_minutes_left == 0
+    assert DimplexClimate(coordinator).preset_mode == "boost"
+    assert coordinator.data.away_active is False
+    assert coordinator.data.away_until is None
+    assert coordinator.data.boost_minutes_left == 30
     link.gate.set()
     await task
-    assert coordinator.data.away_active is True
+    assert DimplexClimate(coordinator).preset_mode == "away"
+    assert coordinator.data.away_until == UNTIL
+    assert coordinator.data.boost_minutes_left == 0
 
 
-async def test_boost_shows_its_minutes_at_once(hass) -> None:
+async def test_boost_shows_its_confirmed_minutes_at_once(hass) -> None:
     coordinator, link = gated(hass, snapshot(mode_hex=MANUAL, away_active=False))
+    link.boost_readback_minutes = 44
     task = await started(hass, coordinator.async_start_boost(45, 25))
-    assert coordinator.data.boost_minutes_left == 45
+    assert coordinator.data.boost_minutes_left == 44
     assert coordinator.data.setpoint_c == 25  # Boost's target
     link.gate.set()
     await task
-    assert coordinator.data.boost_minutes_left == 45
+    assert coordinator.data.boost_minutes_left == 44
 
 
 @pytest.mark.parametrize(
@@ -767,6 +782,43 @@ async def test_a_poll_while_boost_ends_teaches_nothing(hass) -> None:
     await poll
     await task
     assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) is None
+
+
+async def test_a_poll_during_boost_stop_for_away_does_not_teach_its_target(
+    hass,
+) -> None:
+    coordinator, link = await polled(
+        hass,
+        report(mode_hex=MANUAL, setpoint=21),
+        report(mode_hex=MANUAL, setpoint=25, boost_minutes_left=30),
+    )
+    link.boost_running = True
+    link.gate.set()
+    link.snapshot_gate = release_poll = asyncio.Event()
+    stopping = asyncio.Event()
+    finish_stop = asyncio.Event()
+    end_boost = link.async_end_boost
+
+    async def stop_boost() -> None:
+        await end_boost()
+        stopping.set()
+        await finish_stop.wait()
+
+    link.async_end_boost = stop_boost
+    away = hass.async_create_task(coordinator.async_set_away_mode(until=UNTIL))
+    await stopping.wait()
+    link.snapshot = report(mode_hex=MANUAL, setpoint=25)
+    poll = await started(hass, coordinator.async_refresh())
+    finish_stop.set()
+    await away
+    release_poll.set()
+    await poll
+
+    # Even though the poll showed 25 after Boost ended, the next switch back
+    # to Manual should show the target reported before Boost.
+    link.snapshot = report(mode_hex=ECO.hex(), setpoint=18)
+    await coordinator.async_refresh()
+    assert await switch_and_show(hass, coordinator, link, MANUAL_PAYLOAD) == 21
 
 
 async def test_an_unknown_boost_counter_teaches_nothing(hass) -> None:

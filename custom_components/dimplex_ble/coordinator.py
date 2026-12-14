@@ -39,7 +39,6 @@ from .protocol import (
     AWAY_MODE,
     AWAY_TEMPERATURE_MAX_C,
     AWAY_TEMPERATURE_MIN_C,
-    BOOST_REMAINING,
     BOOST_TEMPERATURE,
     FROST_PROTECT_TEMPERATURE_C,
     GDID,
@@ -49,6 +48,7 @@ from .protocol import (
     PRESET_MANUAL,
     PRESET_USER_TIMER,
     ROOM_TEMPERATURE_OFFSET,
+    SCHEDULE_DAYS,
     SETBACK,
     SETBACK_TEMPERATURE_MAX_C,
     SETBACK_TEMPERATURE_MIN_C,
@@ -60,7 +60,6 @@ from .protocol import (
     GattAddress,
     HeaterSnapshot,
     encode_away_mode,
-    encode_boost_minutes,
     encode_boost_temperature,
     encode_preset_mode,
     encode_setback,
@@ -84,9 +83,6 @@ _LOGGER = logging.getLogger(__name__)
 # to 2026-12-08: Manual 21 degC, Eco 18 degC on the same heater).
 REMEMBERED_TARGET_MODES: Final = frozenset({PRESET_MANUAL, "eco"})
 
-# Time the heater takes to restore its mode after Boost is ended.
-BOOST_END_SETTLE_S = 1.5
-
 type DimplexConfigEntry = ConfigEntry[DimplexCoordinator]
 
 # Settings that only change when someone changes them: read on the slow
@@ -100,20 +96,29 @@ SLOW_SETTINGS: dict[GattAddress, Callable[[bytes | None], object | None]] = {
 
 
 def whole_degrees(value: object, low: float, high: float) -> int:
-    """Return ``value`` as whole degrees within ``low``..``high``, or refuse it."""
+    """Return ``value`` rounded to whole degrees within range, or refuse it."""
     if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not isfinite(value)
-        or not float(value).is_integer()
-        or not low <= value <= high
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and isfinite(value)
     ):
-        raise ServiceValidationError(
-            translation_domain=DOMAIN,
-            translation_key="invalid_setpoint",
-            translation_placeholders={"min": str(low), "max": str(high)},
-        )
-    return int(value)
+        rounded = round(value)
+        # HA's unit conversion may leave a binary-float error, not a real
+        # fractional degree.
+        if abs(value - rounded) <= 1e-12 and low <= rounded <= high:
+            return rounded
+    raise ServiceValidationError(
+        translation_domain=DOMAIN,
+        translation_key="invalid_setpoint",
+        translation_placeholders={"min": str(low), "max": str(high)},
+    )
+
+
+def _timer_programme(operating_mode_hex: str | None) -> str | None:
+    mode = heating_mode_of(operating_mode_hex)
+    if mode == "timer":
+        return PRESET_USER_TIMER
+    return mode if mode in TIMER_MODE_KEYS else None
 
 
 class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
@@ -144,12 +149,17 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         # Serializes every Away check-and-write with the writes that leave Away:
         # ANY write of the Away record makes the heater enter Away (ledger,
         # 2026-11-24 18:44/18:48), so a stale "active" check must never write
-        # after Away was left. Never held across polls.
+        # after Away was left. Routine refreshes run after it is released.
         self._away_lock = asyncio.Lock()
         self.timers = TimerProgrammes(
             hass, entry, link, self.async_command, self.async_update_listeners
         )
         self._missed_polls = 0
+        self.last_successful_sample_at: float | None = None
+        self._notify_unchanged_recovery = False
+        # Programme and heater-local wall time behind the active Advance flag.
+        self._advance_sample: tuple[str | None, datetime] | None = None
+        self._polled_advance: tuple[str | None, datetime] | None = None
         # The setpoint each mode last reported: Manual and Eco keep their own
         # (the heater switches between them), so a mode change shows its target
         # before the heater confirms it.
@@ -231,18 +241,40 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key=err.translation_key
             ) from err
+        if snapshot.boost_minutes_left and snapshot.advance_active is not None:
+            # Short Boost can leave the preceding 0/1 byte in place (audit C5).
+            snapshot = dataclasses.replace(snapshot, advance_active=None)
+        self._polled_advance = (
+            (_timer_programme(snapshot.operating_mode_hex), self._heater_time())
+            if snapshot.advance_active
+            else None
+        )
         if epoch == self._mode_targets_epoch:
             self._remember_mode_target(snapshot)
         snapshot = self._shown_over(snapshot)
-        if self._missed_polls:
-            self._missed_polls = 0
-            # An unchanged snapshot notifies nobody either: restart counting.
-            self.async_update_listeners()
+        self._notify_unchanged_recovery = (
+            self._missed_polls > 0
+            and self.last_update_success
+            and self.data == snapshot
+        )
+        self._missed_polls = 0
         stall.async_poll_ok(
             self.hass, self.config_entry.entry_id, self.config_entry.title
         )
         self.timers.async_poll_ok()
         return snapshot
+
+    @callback
+    def _async_refresh_finished(self) -> None:
+        """Publish the new sample before listeners read it, even when unchanged."""
+        super()._async_refresh_finished()
+        if self.fresh:
+            self.last_successful_sample_at = time.monotonic()
+            self._advance_sample = self._polled_advance
+            if self._notify_unchanged_recovery:
+                # HA skips unchanged data, but consumers stopped on the miss.
+                self._notify_unchanged_recovery = False
+                self.async_update_listeners()
 
     @callback
     def async_handle_advertisement(
@@ -421,11 +453,14 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 )
             with ExitStack() as shown:
 
-                def show_boost() -> None:
+                def show_boost(confirmed_minutes: int) -> None:
                     # The link has confirmed that Boost is running.
                     shown.enter_context(
                         self.async_show(
-                            {"boost_minutes_left": minutes, "setpoint_c": temperature_c}
+                            {
+                                "boost_minutes_left": confirmed_minutes,
+                                "setpoint_c": temperature_c,
+                            }
                         )
                     )
 
@@ -446,19 +481,10 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         await self.async_refresh()
 
     async def _async_end_boost(self) -> None:
-        """Write 0 minutes and wait for the heater to restore its mode.
-
-        A poll overlapping the restore can read 0 minutes with Boost's setpoint
-        still in place, so it teaches no mode target.
-        """
+        """Stop Boost and verify its countdown before publishing zero."""
         self._new_mode_targets_epoch()
         try:
-            await self.async_command(
-                self.link.async_write(BOOST_REMAINING, encode_boost_minutes(0))
-            )
-            # ConfigR re-reads 1 s after ending Boost; the heater had restored
-            # its mode within 1.5 s in every test (hardware 2026-11-25).
-            await asyncio.sleep(BOOST_END_SETTLE_S)
+            await self.async_command(self.link.async_end_boost())
         finally:
             self._new_mode_targets_epoch()
         self._apply_written(boost_minutes_left=0)
@@ -484,6 +510,52 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         del now
         self._settings_due = True
 
+    def _heater_time(self, now: datetime | None = None) -> datetime:
+        """Project the last measured heater offset onto local wall time."""
+        local = dt_util.as_local(now or dt_util.now()).replace(tzinfo=None)
+        # Zero after a successful sync, kept while sync fails or is off.
+        if (offset := self.link.clock_offset_s) is not None:
+            local += timedelta(seconds=offset)
+        return local
+
+    def advance_is_on(self, *, heater_time: datetime | None = None) -> bool:
+        """Return whether the Advance report still applies to this timer interval."""
+        data = self.data
+        if data is None or data.advance_active is not True:
+            return False
+        sample = self._advance_sample
+        if sample is None or "advance_active" in self._requested:
+            return True  # no timer sample to age, or still showing a request
+        programme = _timer_programme(data.operating_mode_hex)
+        if programme is None:
+            return True  # retain the device flag outside timer programmes
+        sampled_programme, sampled_at = sample
+        if programme != sampled_programme:
+            return False
+        local = heater_time or self._heater_time()
+        if local < sampled_at:
+            return False
+        week = self.timers.weeks.get(programme)
+        if not week:
+            return True
+
+        # Midnight alone isn't a transition. Look for an actual start or end
+        # between sample and now, including adjacent periods and week rollover.
+        days = (local.date() - sampled_at.date()).days
+        weekday = sampled_at.weekday()
+        start, end = sampled_at.time(), local.time()
+        for day in range(min(days, SCHEDULE_DAYS) + 1):
+            periods = week[(weekday + day) % SCHEDULE_DAYS]
+            if periods is None:
+                return days == 0  # cannot carry Advance across an unread day
+            for period in periods:
+                for boundary in (period.start, period.end):
+                    if (day > 0 or boundary > start) and (
+                        day < days or boundary <= end
+                    ):
+                        return False
+        return True
+
     def target_temperature_c(self, now: datetime | None = None) -> float | None:
         """Return the temperature the heater heats towards now (not in Boost or
         Away, which the climate entity shows from their own records), or None.
@@ -502,23 +574,19 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         data = self.data
         if data is None:
             return None
-        mode = heating_mode_of(data.operating_mode_hex)
-        if mode not in TIMER_MODE_KEYS:
+        programme = _timer_programme(data.operating_mode_hex)
+        if programme is None:
             return data.setpoint_c
         setback = self.settings.get(SETBACK)
         held = parse_setback_temperature(setback) if parse_setback(setback) else None
-        week = self.timers.weeks.get(PRESET_USER_TIMER if mode == "timer" else mode)
-        local = dt_util.as_local(now or dt_util.now())
-        # The last measured heater offset: 0 after a successful sync, kept
-        # while a sync write fails or sync is off.
-        if (offset := self.link.clock_offset_s) is not None:
-            local += timedelta(seconds=offset)
+        week = self.timers.weeks.get(programme)
+        local = self._heater_time(now)
         periods = week[local.weekday()] if week else None
         if periods is None:  # programme not read yet: the heater's own value
             return data.setpoint_c if held is not None else None
         clock = local.time()
         period = next((p for p in periods if p.start <= clock < p.end), None)
-        if data.advance_active:  # Advance swaps heating on and off
+        if self.advance_is_on(heater_time=local):
             return held if period is not None else data.setpoint_c
         return period.temperature_c if period is not None else held
 
@@ -600,10 +668,8 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         """
         async with self._away_lock:
             data = self.data
-            mode = heating_mode_of(data.operating_mode_hex) if data else None
-            if enabled and (
-                data is None or data.away_active or mode not in TIMER_MODE_KEYS
-            ):
+            programme = _timer_programme(data.operating_mode_hex) if data else None
+            if enabled and (data is None or data.away_active or programme is None):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="advance_requires_timer"
                 )
@@ -611,6 +677,8 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 await self.async_command(
                     self.link.async_write(ADVANCE_HEATING, bytes((int(enabled),)))
                 )
+                if enabled:
+                    self._advance_sample = programme, self._heater_time()
         await self.async_request_refresh()
 
     @property
@@ -768,43 +836,59 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
         async with self._away_lock:
             now = dt_util.now().replace(tzinfo=None)
             data = self.data
-            if until is not None and until.tzinfo is not None:
-                until = dt_util.as_local(until).replace(tzinfo=None)
             if until is None and data is not None and data.away_until is not None:
-                if data.away_until > now:
+                if data.away_until.replace(second=0, microsecond=0) > now:
                     until = data.away_until
             if until is None:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="away_until_required"
                 )
-            if until <= now:
+            try:
+                if until.tzinfo is not None:
+                    until = dt_util.as_local(until)
+            except OverflowError as err:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="invalid_away_until"
+                ) from err
+            until = until.replace(tzinfo=None, second=0, microsecond=0)
+            # Away encodes year minus 2000 in one byte and drops seconds.
+            if not 2000 <= until.year <= 2255 or until <= now:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="invalid_away_until"
                 )
-            boosting = isinstance(data, HeaterSnapshot) and bool(
-                data.boost_minutes_left
-            )
-            start = until
 
-            def build(current: bytes | None) -> bytes:
-                # Keep the Away temperature the heater holds now (it may have
-                # changed on the heater since the last poll).
-                live = parse_away_mode(current)
-                target = self._away_target(live[2] if live is not None else None)
-                return encode_away_mode(True, start, target)
+            boost_stop_attempted = False
 
-            show: dict[str, Any] = {"away_active": True, "away_until": until}
-            if boosting:
-                show["boost_minutes_left"] = 0
-            # Shown until the lock is released: later Away checks see it.
-            with self.async_show(show):
-                if boosting:
-                    # Boost during Away was never tested: end Boost first (only
-                    # once the request is known to be valid).
-                    await self._async_end_boost()
-                await self.async_command(
-                    self.link.async_read_then_write(AWAY_MODE, build)
-                )
+            def on_boost_stop() -> None:
+                nonlocal boost_stop_attempted
+                boost_stop_attempted = True
+                self._new_mode_targets_epoch()
+
+            try:
+                try:
+                    deadline, target = await self.async_command(
+                        self.link.async_start_away(
+                            until, self._away_target(), on_boost_stop=on_boost_stop
+                        )
+                    )
+                finally:
+                    if boost_stop_attempted:
+                        self._new_mode_targets_epoch()
+            except HomeAssistantError as err:
+                if boost_stop_attempted or err.translation_key == "away_not_confirmed":
+                    # A stop or Away write may already have changed the heater.
+                    await self.async_refresh()
+                raise
+
+            shown: dict[str, Any] = {
+                "away_active": True,
+                "away_until": deadline,
+                "away_target_temperature_c": target,
+            }
+            if boost_stop_attempted or (data is not None and data.boost_minutes_left):
+                # The verified Away start cannot leave a running Boost.
+                shown["boost_minutes_left"] = 0
+            self._apply_written(**shown)
         await self.async_request_refresh()
 
     async def async_set_heating_mode(self, payload: bytes) -> None:
@@ -822,8 +906,6 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 "operating_mode_hex": payload.hex(),
                 **self._mode_target_shown(payload),
             }
-            if boosting:
-                show["boost_minutes_left"] = 0
             writes: tuple[tuple[GattAddress, bytes], ...] = ((HEATING_MODE, payload),)
             if data is not None and (
                 data.away_active
@@ -838,22 +920,23 @@ class DimplexCoordinator(DataUpdateCoordinator[HeaterSnapshot]):
                 show |= {"away_active": False, "away_until": until}
             with self.async_show(show):
                 if boosting:
-                    await self._async_end_boost()
+                    try:
+                        await self._async_end_boost()
+                    except HomeAssistantError:
+                        await self.async_refresh()
+                        raise
                 await self._async_write_values(writes)
         # Not the debounced request: the next action of a script (a preset of
         # the new mode) is validated against the state, so it must be current.
         await self.async_refresh()
 
-    def _away_target(self, value: int | None = None) -> int:
-        """Return the Away temperature to keep when rewriting the Away record.
+    def _away_target(self) -> int:
+        """Return the last reported Away temperature within the supported range.
 
-        ``value`` (the live record's) or the last poll's, if it is within the
-        documented 7-18 degC; otherwise 7 degC, so a malformed record never
-        writes an unheated Away.
+        Default to 7 degC so a malformed record never writes an unheated Away.
         """
         data = self.data
-        if value is None and data is not None:
-            value = data.away_target_temperature_c
+        value = data.away_target_temperature_c if data is not None else None
         if (
             value is not None
             and AWAY_TEMPERATURE_MIN_C <= value <= AWAY_TEMPERATURE_MAX_C

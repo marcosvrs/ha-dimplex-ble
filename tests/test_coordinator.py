@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fakes.heater import FakeHeater
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     HomeAssistantError,
@@ -15,7 +17,9 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant.common import MockConfigEntry
+from steps import given_paired_heater, given_proxy, when_service
 from test_entities import snapshot
 
 from custom_components.dimplex_ble import coordinator as coordinator_module
@@ -26,11 +30,13 @@ from custom_components.dimplex_ble.coordinator import (
 )
 from custom_components.dimplex_ble.errors import (
     CharacteristicError,
+    CommandCheckError,
     HeaterAuthError,
     HeaterUnavailableError,
 )
 from custom_components.dimplex_ble.link import SchedulePoll
 from custom_components.dimplex_ble.protocol import (
+    ADVANCE_HEATING,
     AWAY_MODE,
     BOOST_REMAINING,
     GDID,
@@ -47,7 +53,9 @@ from custom_components.dimplex_ble.protocol import (
     encode_boost_minutes,
     encode_schedule_day,
     encode_setpoint,
+    parse_snapshot,
 )
+from custom_components.dimplex_ble.switch import DimplexAdvanceSwitch
 
 ADDRESS = "AA:BB:CC:DD:EE:20"
 PROXY = "esphome-proxy"
@@ -78,6 +86,8 @@ class FakeLink:
         self.error: Exception | None = None
         self.snapshot_calls: list[tuple] = []
         self.writes: list[tuple] = []
+        self.boost_running = False
+        self.boost_readback_minutes: int | None = None
         self.read_value: bytes | None = None
         self.keeps_writes = True
         self.save = AsyncMock()
@@ -99,13 +109,28 @@ class FakeLink:
         self.writes.append(tuple(writes))
 
     async def async_start_boost(self, minutes, temperature_c, on_accepted):
-        on_accepted()
+        on_accepted(
+            self.boost_readback_minutes
+            if self.boost_readback_minutes is not None
+            else minutes
+        )
         await self.async_write_many(
             (
                 (BOOST_REMAINING, encode_boost_minutes(minutes)),
                 (SETPOINT, encode_setpoint(temperature_c)),
             )
         )
+
+    async def async_end_boost(self):
+        self.writes.append((BOOST_REMAINING, encode_boost_minutes(0)))
+        self.boost_running = False
+
+    async def async_start_away(self, until, fallback_target, *, on_boost_stop):
+        if self.boost_running:
+            on_boost_stop()
+            await self.async_end_boost()
+        self.writes.append((AWAY_MODE, encode_away_mode(True, until, fallback_target)))
+        return until, fallback_target
 
     async def async_read_then_write(self, address, build, *, read_back=False):
         payload = build(self.read_value)
@@ -137,11 +162,6 @@ def make(hass, data=None) -> tuple[DimplexCoordinator, FakeLink]:
 def domain_error(err: pytest.ExceptionInfo, key: str) -> None:
     assert err.value.translation_domain == DOMAIN
     assert err.value.translation_key == key
-
-
-@pytest.fixture(autouse=True)
-def no_boost_settle(monkeypatch) -> None:
-    monkeypatch.setattr(coordinator_module, "BOOST_END_SETTLE_S", 0)
 
 
 def test_a_new_coordinator_is_named_after_its_heater_and_fresh(hass) -> None:
@@ -272,15 +292,106 @@ async def test_boost_without_a_snapshot_is_refused(hass) -> None:
     assert link.writes == []
 
 
-async def test_away_after_boost_shows_boost_ended(hass) -> None:
-    coordinator, link = make(hass, snapshot(boost_minutes_left=30))
+@pytest.mark.parametrize(
+    ("reported_minutes", "running", "shown_minutes"),
+    [(None, True, 0), (30, False, 0), (None, False, None)],
+)
+async def test_away_reconciles_boost_with_the_heater(
+    hass, reported_minutes, running, shown_minutes
+) -> None:
+    coordinator, link = make(hass, snapshot(boost_minutes_left=reported_minutes))
+    link.boost_running = running
     coordinator.async_request_refresh = AsyncMock()
 
     await coordinator.async_set_away_mode(until=datetime(2099, 1, 1, 8, 0))
 
-    assert link.writes[0] == (BOOST_REMAINING, b"\x00\x00")
-    assert coordinator.data.boost_minutes_left == 0
+    assert ((BOOST_REMAINING, b"\x00\x00") in link.writes) is running
+    assert coordinator.data.boost_minutes_left == shown_minutes
     assert coordinator.data.away_active is True
+
+
+@pytest.mark.parametrize(
+    ("failure", "stopped_boost"),
+    [("invalid_away_until", True), ("away_not_confirmed", False)],
+)
+async def test_an_away_error_reports_what_the_heater_kept(
+    hass, failure, stopped_boost
+) -> None:
+    coordinator, link = make(
+        hass, snapshot(away_active=False, boost_minutes_left=30 if stopped_boost else 0)
+    )
+    until = datetime(2099, 1, 1, 8)
+
+    async def start_away(_until, _target, *, on_boost_stop):
+        if stopped_boost:
+            on_boost_stop()
+            await link.async_end_boost()
+        # A deadline rejected after stopping Boost leaves Away inactive. An
+        # unconfirmed Away write can nevertheless have reached the heater.
+        link.snapshot = snapshot(
+            boost_minutes_left=0,
+            away_active=not stopped_boost,
+            away_until=until if not stopped_boost else None,
+        )
+        raise CommandCheckError(failure)
+
+    link.async_start_away = start_away
+    with pytest.raises(HomeAssistantError) as err:
+        await coordinator.async_set_away_mode(until=until)
+
+    domain_error(err, failure)
+    assert coordinator.data.boost_minutes_left == 0
+    assert coordinator.data.away_active is not stopped_boost
+    assert coordinator.data.away_until == (None if stopped_boost else until)
+
+
+@pytest.mark.parametrize("advance_byte", [b"\x00", b"\x01"])
+async def test_short_boost_makes_either_advance_flag_unknown(
+    hass, advance_byte
+) -> None:
+    coordinator, link = make(hass, snapshot())
+    advance = DimplexAdvanceSwitch(coordinator)
+    raw = {
+        HEATING_MODE: bytes.fromhex("010300000000"),
+        ADVANCE_HEATING: advance_byte,
+        BOOST_REMAINING: b"\x01\x00",
+    }
+    link.snapshot = parse_snapshot(raw)
+    with coordinator.async_show({"boost_minutes_left": 0}):
+        await coordinator.async_refresh()
+        assert coordinator.data.reported_boost_minutes_left == 1
+        assert advance.available is False
+        assert advance.is_on is False
+
+    raw.update({ADVANCE_HEATING: b"\x00", BOOST_REMAINING: b"\x00\x00"})
+    link.snapshot = parse_snapshot(raw)
+    await coordinator.async_refresh()
+    assert advance.available is True
+    assert advance.is_on is False
+
+
+async def test_device_advance_flag_is_visible_outside_timer(hass) -> None:
+    coordinator, link = make(hass)
+    advance = DimplexAdvanceSwitch(coordinator)
+    raw = {
+        HEATING_MODE: bytes.fromhex("020100000000"),
+        SETPOINT: encode_setpoint(21),
+        ADVANCE_HEATING: b"\x01",
+        BOOST_REMAINING: b"\x00\x00",
+    }
+
+    link.snapshot = parse_snapshot(raw)
+    await coordinator.async_refresh()
+    assert advance.available is True
+    assert advance.is_on is True
+    assert coordinator.target_temperature_c() == 21
+
+    raw[ADVANCE_HEATING] = b"\x00"
+    link.snapshot = parse_snapshot(raw)
+    await coordinator.async_refresh()
+    assert advance.available is True
+    assert advance.is_on is False
+    assert coordinator.target_temperature_c() == 21
 
 
 async def test_an_invalid_schedule_names_the_reason(hass) -> None:
@@ -368,6 +479,82 @@ async def test_a_target_in_away_changes_the_away_temperature(hass) -> None:
     await coordinator.async_set_target(12)
 
     assert link.writes == [(AWAY_MODE, encode_away_mode(True, NOW, 12))]
+
+
+@pytest.mark.usefixtures("skip_dependencies")
+@pytest.mark.parametrize(
+    ("domain", "service", "entity", "field", "heater_attribute"),
+    [
+        ("climate", "set_temperature", "heater", "temperature", "target_temperature"),
+        ("number", "set_value", "boost_temperature", "value", "boost_temperature"),
+    ],
+)
+async def test_fahrenheit_services_accept_only_whole_celsius_degrees(
+    hass, fake_bt, domain, service, entity, field, heater_attribute
+) -> None:
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    proxy = given_proxy(fake_bt)
+    heater = FakeHeater(target_temperature=19)
+    entities = await given_paired_heater(hass, fake_bt, proxy, heater)
+
+    await when_service(
+        hass, domain, service, entity_id=entities[entity], **{field: 71.6}
+    )  # 22 °C, with conversion noise below the integer
+    assert getattr(heater, heater_attribute) == 22
+
+    with pytest.raises(ServiceValidationError) as err:
+        await when_service(
+            hass, domain, service, entity_id=entities[entity], **{field: 72.5}
+        )  # 22.5 °C is a real fractional target
+    domain_error(err, "invalid_setpoint")
+    assert err.value.translation_placeholders == {"min": "5.0", "max": "30.0"}
+    assert getattr(heater, heater_attribute) == 22
+
+
+async def test_a_boolean_target_reports_the_temperature_range(hass) -> None:
+    coordinator, link = make(hass, snapshot(minimum=7, maximum=28))
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator.async_set_target(True)
+
+    domain_error(err, "invalid_setpoint")
+    assert err.value.translation_placeholders == {"min": "7", "max": "28"}
+    assert link.writes == []
+
+
+async def test_snapshot_age_is_published_on_equal_polls_and_recovery(
+    hass, monkeypatch
+) -> None:
+    coordinator, link = make(hass)
+    tick = 100.0
+    monkeypatch.setattr(
+        coordinator_module, "time", SimpleNamespace(monotonic=lambda: tick)
+    )
+    samples = []
+    coordinator.async_add_listener(
+        lambda: samples.append(
+            (coordinator.last_successful_sample_at, coordinator.fresh)
+        )
+    )
+    assert coordinator.last_successful_sample_at is None
+
+    await coordinator.async_refresh()
+    assert samples == [(100.0, True)]
+
+    tick = 160.0
+    await coordinator.async_refresh()
+    assert coordinator.last_successful_sample_at == 160.0
+    assert samples == [(100.0, True)]  # equal snapshots are not republished
+
+    tick = 220.0
+    link.error = HeaterUnavailableError("away")
+    await coordinator.async_refresh()
+    assert samples == [(100.0, True), (160.0, False)]
+
+    tick = 280.0
+    link.error = None
+    await coordinator.async_refresh()
+    assert samples == [(100.0, True), (160.0, False), (280.0, True)]
 
 
 async def test_only_a_changed_setting_notifies_listeners(hass) -> None:
@@ -463,8 +650,9 @@ async def test_away_temperature_needs_away_still_running_on_the_heater(
     assert link.writes == []
 
 
-async def test_a_return_time_reached_now_is_not_reused(hass) -> None:
-    coordinator, link = make(hass, snapshot(away_active=False, away_until=NOW))
+@pytest.mark.parametrize("cached", [NOW, NOW + timedelta(seconds=30, milliseconds=500)])
+async def test_a_return_time_in_the_current_minute_is_not_reused(hass, cached) -> None:
+    coordinator, link = make(hass, snapshot(away_active=False, away_until=cached))
     with patch.object(
         dt_util, "now", return_value=NOW.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
     ):
@@ -485,6 +673,31 @@ async def test_away_until_now_is_refused(hass) -> None:
 
     domain_error(err, "invalid_away_until")
     assert link.writes == []
+
+
+@pytest.mark.parametrize(
+    ("year", "encoded_year"),
+    [(1999, None), (2000, 0), (2255, 255), (2256, None)],
+)
+async def test_away_with_no_snapshot_uses_the_encodable_year_range(
+    hass, year, encoded_year
+) -> None:
+    coordinator, link = make(hass)
+    coordinator.async_request_refresh = AsyncMock()
+    until = datetime(year, 1, 2, 8, 35, 59)
+    now = datetime(1999, 1, 1, tzinfo=dt_util.get_default_time_zone())
+
+    with patch.object(dt_util, "now", return_value=now):
+        if encoded_year is None:
+            with pytest.raises(ServiceValidationError) as err:
+                await coordinator.async_set_away_mode(until=until)
+            domain_error(err, "invalid_away_until")
+            assert link.writes == []
+        else:
+            await coordinator.async_set_away_mode(until=until)
+            assert link.writes == [
+                (AWAY_MODE, bytes((1, encoded_year, 1, 2, 35, 8, 7)))
+            ]
 
 
 @pytest.mark.parametrize("away_target", [18, 12])

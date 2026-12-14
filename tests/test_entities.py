@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,9 +10,12 @@ import pytest
 from homeassistant.components.climate import ClimateEntityFeature, HVACAction, HVACMode
 from homeassistant.components.climate.const import PRESET_AWAY
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
+from homeassistant.core import State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.entity_component import EntityComponent
+from homeassistant.helpers.event import async_track_state_report_event
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.dimplex_ble.climate import TARGET_CHECK, DimplexClimate
 from custom_components.dimplex_ble.const import (
@@ -22,10 +26,12 @@ from custom_components.dimplex_ble.const import (
 )
 from custom_components.dimplex_ble.coordinator import DimplexCoordinator
 from custom_components.dimplex_ble.protocol import (
+    AWAY_MODE,
     PRESET_HOME_ALL_DAY,
     PRESET_MANUAL,
     PRESET_USER_TIMER,
     HeaterSnapshot,
+    encode_away_mode,
     encode_preset_mode,
     encode_setpoint,
 )
@@ -119,12 +125,19 @@ def make_coordinator(hass, *, data=None, client=None, entry=None):
         await client.async_write_raw(*address, payload)
         return payload
 
+    async def async_start_away(until, fallback_target, *, on_boost_stop):
+        await client.async_write_raw(
+            *AWAY_MODE, encode_away_mode(True, until, fallback_target)
+        )
+        return until, fallback_target
+
     link = SimpleNamespace(
         address=ADDRESS,
         source=PROXY,
         async_write=async_write,
         async_write_many=async_write_many,
         async_read_then_write=async_read_then_write,
+        async_start_away=async_start_away,
         sync_clock=True,
         clock_offset_s=None,
     )
@@ -284,12 +297,12 @@ def test_rule_climate_reports_verified_modes(
     assert entity.preset_modes == presets
     assert entity.hvac_mode == expected_hvac_mode
     assert entity.preset_mode == expected
-    # HA climate docs: no temperature can be set in Auto (the schedule sets it).
-    # Every mode offers a target; Auto's needs the programme or Setback read.
     has_target = expected_hvac_mode == HVACMode.HEAT
     assert ClimateEntityFeature.TARGET_TEMPERATURE in entity.supported_features
     assert ClimateEntityFeature.PRESET_MODE in entity.supported_features
     assert (entity.native_target_temperature is not None) is has_target
+    if expected_hvac_mode == HVACMode.AUTO:
+        assert entity.extra_state_attributes is None
 
 
 def test_rule_climate_offers_every_preset_while_the_mode_is_unknown(hass):
@@ -364,6 +377,22 @@ def test_rule_climate_reports_away_preset(hass):
         ).isoformat(),
         "away_target_temperature": 7,
     }
+
+
+def test_given_away_when_active_then_climate_bounds_match_away_write_range(hass):
+    _, coordinator = make_coordinator(
+        hass,
+        data=snapshot(
+            away_active=True,
+            away_target_temperature_c=7,
+            away_until=datetime(2063, 11, 22, 18, 53),
+        ),
+    )
+    entity = DimplexClimate(coordinator)
+    assert (entity.min_temp, entity.max_temp) == (7.0, 18.0)
+
+    coordinator.data = snapshot(away_active=False)
+    assert (entity.min_temp, entity.max_temp) == (5.0, 30.0)
 
 
 async def test_given_no_away_deadline_when_away_is_selected_then_it_is_rejected(
@@ -605,13 +634,49 @@ async def test_rule_climate_auto_to_manual_waits_for_away_changes(hass) -> None:
     coordinator._async_write_manual.assert_not_awaited()
 
 
-async def test_rule_climate_auto_shows_the_timer_temperature(hass) -> None:
-    """AM6532 2026-11-26: Auto with Setback on, outside periods, holds 8 degC."""
+async def test_rule_climate_auto_shows_programme_temperature_as_telemetry(hass) -> None:
+    """Auto targets remain visible without entering the scene-restored setpoint."""
     _, coordinator = make_coordinator(
         hass, data=snapshot(mode_hex="010300000000", setpoint=8)
     )
     coordinator.settings[(0, 0x1016)] = b"\x01\x08"
-    assert DimplexClimate(coordinator).native_target_temperature == 8.0
+    entity = DimplexClimate(coordinator)
+    assert entity.native_target_temperature is None
+    assert entity.extra_state_attributes == {"programme_target_temperature": 8.0}
+
+
+async def test_given_native_climate_scene_restore_when_auto_then_no_temperature_override(
+    hass,
+) -> None:
+    """Exercise HA's climate state reproducer with the integration's Auto state."""
+    from homeassistant.components.climate.reproduce_state import async_reproduce_states
+
+    _, coordinator = make_coordinator(
+        hass, data=snapshot(mode_hex="010300000000", setpoint=8)
+    )
+    coordinator.settings[(0, 0x1016)] = b"\x01\x08"
+    entity = DimplexClimate(coordinator)
+    entity.hass = hass
+    calls = []
+
+    async def record_call(call):
+        calls.append((call.service, call.data))
+
+    hass.services.async_register("climate", "set_hvac_mode", record_call)
+    hass.services.async_register("climate", "set_preset_mode", record_call)
+    state = State(
+        "climate.dimplex_heater",
+        entity.hvac_mode,
+        entity.state_attributes,
+    )
+
+    await async_reproduce_states(hass, [state])
+
+    assert [service for service, _ in calls] == [
+        "set_hvac_mode",
+        "set_preset_mode",
+    ]
+    assert all("temperature" not in data for _, data in calls)
 
 
 async def test_rule_climate_auto_target_needs_no_setpoint(hass) -> None:
@@ -628,48 +693,58 @@ async def test_rule_climate_auto_target_needs_no_setpoint(hass) -> None:
     }
     entity = DimplexClimate(coordinator)
     if dt_util.now().time() < time(23, 59):
-        assert entity.native_target_temperature == 20.0
+        assert entity.native_target_temperature is None
+        assert entity.extra_state_attributes == {"programme_target_temperature": 20.0}
 
 
-async def test_rule_climate_rechecks_the_auto_target_every_minute(hass) -> None:
-    """Codex review: a period ends with an unchanged snapshot, which notifies nobody."""
-    from unittest.mock import Mock
+async def test_rule_climate_rechecks_the_auto_programme_target_every_minute(
+    hass, monkeypatch
+) -> None:
+    """Only a schedule boundary reports new Auto telemetry to Home Assistant."""
+    from datetime import time
 
-    _, coordinator = make_coordinator(
-        hass, data=snapshot(mode_hex="010300000000", setpoint=8)
-    )
-    coordinator.settings[(0, 0x1016)] = b"\x01\x08"
-    entity = DimplexClimate(coordinator)
-    entity.hass = hass
-    entity.entity_id = "climate.dimplex_test"
-    entity.async_write_ha_state = Mock()
-    entity._shown_target = 20.0  # written while a 20 degC period ran
-
-    entity._async_check_target(dt_util.now())  # the period ended: 8 now
-    entity.async_write_ha_state.assert_called_once()
-
-    entity._async_check_target(dt_util.now())  # unchanged: no write
-    entity.async_write_ha_state.assert_called_once()
-
-
-async def test_rule_climate_starts_the_minute_check_when_added(hass) -> None:
-    from unittest.mock import patch
+    from custom_components.dimplex_ble.protocol import SchedulePeriod
 
     _, coordinator = make_coordinator(
-        hass, data=snapshot(mode_hex="010300000000", setpoint=8)
+        hass, data=snapshot(mode_hex="010300000000", setpoint=20)
     )
-    coordinator.settings[(0, 0x1016)] = b"\x01\x08"
     entity = DimplexClimate(coordinator)
-    entity.hass = hass
-    with patch(
-        "custom_components.dimplex_ble.climate.async_track_time_interval"
-    ) as track:
-        await entity.async_added_to_hass()
+    coordinator.settings[(0, 0x1016)] = b"\x01\x09"
+    coordinator.timers.weeks["user_timer"] = [
+        (SchedulePeriod(time(8), time(9), 20),)
+    ] * 7
+    coordinator.update_interval = None
+    now = dt_util.now().replace(hour=8, minute=58, second=0, microsecond=0)
+    monkeypatch.setattr(coordinator, "_heater_time", lambda _now: now)
+    component = EntityComponent(logging.getLogger(__name__), "climate", hass)
+    await component.async_add_entities([entity])
+    entity_id = entity.entity_id
+    reports = []
 
-    assert entity._shown_target == 8.0
-    assert track.call_args.args == (hass, entity._async_check_target, TARGET_CHECK)
-    for remove in entity._on_remove or []:
-        remove()
+    @callback
+    def record_report(event):
+        reports.append(event)
+
+    unsubscribe = async_track_state_report_event(hass, entity_id, record_report)
+    try:
+        state = hass.states.get(entity_id)
+        assert state.attributes["programme_target_temperature"] == 20.0
+        assert state.attributes.get("temperature") is None
+
+        fired_at = dt_util.utcnow()
+        for hour, minute, expected in ((8, 59, 20.0), (9, 0, 9.0), (9, 1, 9.0)):
+            now = now.replace(hour=hour, minute=minute)
+            fired_at += TARGET_CHECK * 2
+            async_fire_time_changed(hass, fired_at)
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+            state = hass.states.get(entity_id)
+            assert state.attributes["programme_target_temperature"] == expected
+            assert state.attributes.get("temperature") is None
+            assert not reports
+    finally:
+        unsubscribe()
+        await entity.async_remove()
 
 
 async def test_rule_climate_auto_resumes_the_last_schedule(hass) -> None:
@@ -1149,7 +1224,7 @@ async def test_away_temperature_waits_for_leaving_away_and_then_is_refused(hass)
     assert coordinator.data.away_active is False
 
 
-async def test_away_mode_write_records_the_written_state_until_the_next_poll(hass):
+async def test_away_mode_records_the_confirmed_state_until_the_next_poll(hass):
     client = SimpleNamespace(async_write_raw=AsyncMock())
     _, coordinator = make_coordinator(
         hass, data=snapshot(away_active=False), client=client

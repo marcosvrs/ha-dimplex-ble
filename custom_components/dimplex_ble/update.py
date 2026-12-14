@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
@@ -19,6 +20,7 @@ from .entity import DimplexEntity
 from .firmware import account
 
 _LOGGER = logging.getLogger(__name__)
+_VERSION_RE = re.compile(r"([0-9]+)\.([0-9]+)")
 
 PARALLEL_UPDATES = 1
 SCAN_INTERVAL = FIRMWARE_CHECK_INTERVAL
@@ -96,13 +98,36 @@ class DimplexFirmwareUpdate(DimplexEntity, UpdateEntity):
         self, version: str | None, backup: bool, **kwargs: Any
     ) -> None:
         """Download, check and flash the latest image; then re-read the heater."""
+        # HA passes None for a latest-version install. Capture what was shown
+        # before either refresh can yield to another update of the entity.
+        approved = version if version is not None else self.latest_version
+        await self.coordinator.async_refresh()
         data = self.coordinator.data
+        installed = self.installed_version
+        if not self.coordinator.fresh or not installed:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="firmware_version_unverified"
+            )
         if data is None or not data.product_code:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="firmware_unknown_heater"
             )
         try:
             firmware = await self._latest()
+            if approved is None or firmware.version != approved:
+                raise ValueError(
+                    f"The approved version is {approved}, but Dimplex offers {firmware.version}"
+                )
+            installed_parts = _parse_version(installed)
+            offered_parts = _parse_version(firmware.version)
+            if installed_parts is None or offered_parts is None:
+                raise ValueError(
+                    f"Can't compare installed version {installed} with offer {firmware.version}"
+                )
+            if offered_parts <= installed_parts:
+                raise ValueError(
+                    f"Dimplex offers {firmware.version}, not newer than installed {installed}"
+                )
             release = await cloud.async_download(account(self.hass).session, firmware)
             image = ota.load_release(release, data.product_code)
             if image.version != firmware.version:
@@ -138,7 +163,7 @@ class DimplexFirmwareUpdate(DimplexEntity, UpdateEntity):
         for _ in range(CONFIRM_ATTEMPTS):
             await asyncio.sleep(CONFIRM_WAIT_S)
             await self.coordinator.async_refresh()
-            if self.installed_version == version:
+            if self.coordinator.fresh and self.installed_version == version:
                 return
         raise HomeAssistantError(
             translation_domain=DOMAIN,
@@ -154,3 +179,9 @@ class DimplexFirmwareUpdate(DimplexEntity, UpdateEntity):
         if percentage != self._attr_update_percentage:
             self._attr_update_percentage = percentage
             self.async_write_ha_state()
+
+
+def _parse_version(version: str) -> tuple[int, int] | None:
+    """Parse the dotted major/minor format used by the UI and OTA release."""
+    match = _VERSION_RE.fullmatch(version)
+    return None if match is None else (int(match[1]), int(match[2]))

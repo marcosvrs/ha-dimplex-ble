@@ -22,9 +22,11 @@ from custom_components.dimplex_ble.const import (
 from custom_components.dimplex_ble.entity import unique_id
 from custom_components.dimplex_ble.protocol import (
     AWAY_MODE,
+    CLOCK,
     DISPLAY_UNIT,
     SCHEDULE,
     SETBACK,
+    encode_clock,
     gatt_uuid_candidates,
 )
 
@@ -69,7 +71,7 @@ def dimplex_tools(api):
     }
 
 
-async def dimplex_with_assist(hass, fake_bt, **options):
+async def dimplex_with_assist(hass, fake_bt, *, heater_now=None, **options):
     assert await async_setup_component(hass, "homeassistant", {})
     assert await async_setup_component(hass, "llm", {})
     assert await async_setup_component(hass, "conversation", {})
@@ -78,6 +80,9 @@ async def dimplex_with_assist(hass, fake_bt, **options):
     proxy.services.add(AWAY_MODE)
     proxy.values[SETBACK] = b"\x00\x0f"
     proxy.values[AWAY_MODE] = bytes((0, 26, 12, 24, 0, 12, 7))
+    if heater_now is not None:
+        proxy.services.add(CLOCK)
+        proxy.values[CLOCK] = encode_clock(heater_now)
 
     def keep_setting(address, value):
         if address in (SETBACK, DISPLAY_UNIT, AWAY_MODE):
@@ -348,9 +353,13 @@ async def test_wrong_revision_and_incomplete_edits_never_write(hass, fake_bt, pa
     assert not [payload for payload in schedule_writes(proxy) if payload[0] == 1]
 
 
-async def test_setting_and_mode_tools_use_the_native_entity_service(hass, fake_bt):
+async def test_setting_and_mode_tools_use_the_native_entity_service(
+    hass, fake_bt, freezer
+):
+    freezer.move_to("2026-11-25T12:15:20+00:00")
+    now = dt_util.now()
     proxy, _, _ = await dimplex_with_assist(
-        hass, fake_bt, **{CONF_ASSIST_SETTING_WRITES: True}
+        hass, fake_bt, heater_now=now, **{CONF_ASSIST_SETTING_WRITES: True}
     )
     climate = entity(hass, "climate", "heater")
     setting = entity(hass, "number", "setback_temperature")
@@ -367,7 +376,7 @@ async def test_setting_and_mode_tools_use_the_native_entity_service(hass, fake_b
     assert not (
         await invoke(api, "set_heater_setting", display, value="fahrenheit")
     ).error
-    later = dt_util.now().replace(second=0, microsecond=0) + timedelta(days=1)
+    later = now.replace(second=0, microsecond=0) + timedelta(days=1)
     assert not (
         await invoke(api, "set_heater_setting", away, value=later.isoformat())
     ).error
@@ -378,6 +387,12 @@ async def test_setting_and_mode_tools_use_the_native_entity_service(hass, fake_b
     assert writes[setback_uuid] == b"\x00\x10"
     assert writes[display_uuid] == b"\x01"
     assert writes[away_uuid][0] == 1
+    away_write = next(
+        index
+        for index, event in enumerate(proxy.events)
+        if event[:2] == ("write", away_uuid)
+    )
+    assert ("read", away_uuid) in proxy.events[away_write + 1 :]
     assert datetime.fromisoformat(hass.states.get(away).state) == later
 
 

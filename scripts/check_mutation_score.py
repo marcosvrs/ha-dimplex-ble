@@ -38,9 +38,16 @@ EQUIVALENT_MUTANTS = frozenset(
         # lock and execute the same finally block.
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_1",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_4",
+        # A fresh poll sets the recovery flag and the polled Advance sample
+        # before the refresh hook reads either. The visible Advance sample is
+        # set by that hook, or an accepted Advance write.
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_35",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_36",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_37",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_38",
         # A counter only ever compared for a change: its start value and its
         # step do not matter.
-        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_36",
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ__init____mutmut_41",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_new_mode_targets_epoch__mutmut_2",
         "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_new_mode_targets_epoch__mutmut_3",
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ__init____mutmut_20",
@@ -120,7 +127,7 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.protocol.x_parse_snapshot__mutmut_30",
         # Whole-minute clocks: an offset is a multiple of 60 s, and a float error of
         # exactly 1e-6 tenths can't come from a 0.1 degC step.
-        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_check_clock__mutmut_29",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_check_clock__mutmut_34",
         "custom_components.dimplex_ble.protocol.x_encode_temperature_offset__mutmut_20",
         # Firmware file names: every changed default fails the EP#### pattern the
         # same way, and split's limit doesn't change its first part.
@@ -135,9 +142,22 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.cloud.x__pkce__mutmut_9",
         # end == start is the empty-slot filler, skipped before this check.
         "custom_components.dimplex_ble.protocol.x_parse_schedule_day__mutmut_40",
-        # None and False both skip the clock check during metadata or capture.
+        # None and False both skip the clock check during metadata, capture,
+        # and Away. Before reading Boost, both values mean no stop required.
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_gatt_services__mutmut_2",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_capture_protocol__mutmut_7",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_start_away__mutmut_2",
+        "custom_components.dimplex_ble.link.xǁHeaterLinkǁasync_start_away__mutmut_30",
+        # Away's stop-attempt flag is only tested for truth before the callback.
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁasync_set_away_mode__mutmut_53",
+        # The admitted whole-degree setpoints are positive. Their differences
+        # from nearby floats are multiples of at least 2**-53, unlike 1e-12.
+        "custom_components.dimplex_ble.coordinator.x_whole_degrees__mutmut_10",
+        # Advance ignores the sample while off or while a write is pending;
+        # an accepted enable supplies its own sample.
+        "custom_components.dimplex_ble.coordinator.xǁDimplexCoordinatorǁ_async_update_data__mutmut_77",
+        # At zero elapsed, adding zero watts-hours leaves the estimate unchanged.
+        "custom_components.dimplex_ble.sensor.xǁDimplexEstimatedEnergySensorǁ_advance__mutmut_11",
         # A never-loaded entry builds a keeper solely to delete its Store
         # and repair. Neither deletion reads the heater's display name.
         "custom_components.dimplex_ble.x_async_remove_entry__mutmut_21",

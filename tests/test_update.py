@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 from conftest import ADDRESS, PIN, PROXY, add_settings
@@ -162,7 +163,9 @@ async def test_stale_refresh_does_not_change_a_new_sign_in(
         return "old-access", "old-renewal"
 
     monkeypatch.setattr(cloud, "async_refresh", stale_refresh)
-    with pytest.raises(cloud.CloudError, match="^Dimplex sign-in changed during refresh$"):
+    with pytest.raises(
+        cloud.CloudError, match="^Dimplex sign-in changed during refresh$"
+    ):
         await account(hass).async_access_token()
 
     assert signed_in.data[CONF_REFRESH_TOKEN] == "new-sign-in"
@@ -301,7 +304,162 @@ async def test_install_downloads_checks_and_flashes(
         dr.async_get(hass), coordinator.config_entry.entry_id
     )
     assert device.sw_version.startswith("UI 5.0")  # the device page follows
-    assert hass.states.get(entity_id(hass)).attributes["in_progress"] is False
+    state = hass.states.get(entity_id(hass))
+    assert state.state == "off"
+    assert state.attributes["installed_version"] == "5.0"
+    assert state.attributes["in_progress"] is False
+
+
+@pytest.mark.usefixtures("signed_in")
+@pytest.mark.parametrize(("major", "minor"), [(5, 0), (10, 0)])
+async def test_install_rejects_an_offer_not_newer_than_the_live_version(
+    hass, fake_bt, dimplex, monkeypatch, major, minor
+) -> None:
+    proxy = heater(fake_bt)
+    coordinator = await setup(hass, make_entry(hass))
+    update_id = entity_id(hass)
+    assert hass.states.get(update_id).attributes["installed_version"] == "1.7"
+    proxy.values[UI_VERSION] = bytes((1, major, minor))
+
+    async def unexpected(*args):
+        pytest.fail("A non-newer offer must not be downloaded or flashed")
+
+    monkeypatch.setattr(cloud, "async_download", unexpected)
+    monkeypatch.setattr(coordinator.link, "async_flash", unexpected)
+    with pytest.raises(HomeAssistantError) as raised:
+        await hass.services.async_call(
+            "update", "install", {"entity_id": update_id}, blocking=True
+        )
+
+    installed = f"{major}.{minor}"
+    assert raised.value.translation_key == "firmware_download_failed"
+    assert raised.value.translation_placeholders == {
+        "error": f"Dimplex offers 5.0, not newer than installed {installed}"
+    }
+    state = hass.states.get(update_id)
+    assert state.state == "off"
+    assert state.attributes["installed_version"] == installed
+    assert state.attributes["in_progress"] is False
+
+
+@pytest.mark.usefixtures("signed_in")
+@pytest.mark.parametrize(("explicit", "offered"), [(False, "6.0"), (True, "5.0")])
+async def test_install_rejects_a_different_release_than_approved(
+    hass, fake_bt, dimplex, monkeypatch, explicit, offered
+) -> None:
+    heater(fake_bt)
+    coordinator = await setup(hass, make_entry(hass))
+    update_id = entity_id(hass)
+
+    async def latest(session, access, label):
+        return cloud.Firmware(offered, FIRMWARE.url)
+
+    async def unexpected(*args):
+        pytest.fail("An unapproved release must not be downloaded or flashed")
+
+    monkeypatch.setattr(cloud, "async_latest_firmware", latest)
+    monkeypatch.setattr(cloud, "async_download", unexpected)
+    monkeypatch.setattr(coordinator.link, "async_flash", unexpected)
+    approved = "4.0" if explicit else "5.0"
+    with pytest.raises(HomeAssistantError) as raised:
+        if explicit:
+            # The service rejects explicit versions for latest-only entities.
+            entity = hass.data["entity_components"]["update"].get_entity(update_id)
+            await entity.async_install_with_progress(approved, False)
+        else:
+            await hass.services.async_call(
+                "update", "install", {"entity_id": update_id}, blocking=True
+            )
+
+    assert raised.value.translation_key == "firmware_download_failed"
+    assert raised.value.translation_placeholders == {
+        "error": f"The approved version is {approved}, but Dimplex offers {offered}"
+    }
+    state = hass.states.get(update_id)
+    assert state.attributes["installed_version"] == "1.7"
+    assert state.attributes["latest_version"] == "5.0"
+    assert state.attributes["in_progress"] is False
+
+
+@pytest.mark.usefixtures("signed_in")
+@pytest.mark.parametrize(
+    ("installed", "offered"),
+    [
+        pytest.param("1.7", "5.0.1", id="malformed-offer"),
+        pytest.param("1.7.1", "5.0", id="malformed-installed"),
+    ],
+)
+async def test_install_rejects_versions_it_cannot_compare(
+    hass, fake_bt, dimplex, monkeypatch, installed, offered
+) -> None:
+    heater(fake_bt)
+
+    async def latest(session, access, label):
+        return cloud.Firmware(offered, FIRMWARE.url)
+
+    monkeypatch.setattr(cloud, "async_latest_firmware", latest)
+    coordinator = await setup(hass, make_entry(hass))
+    update_id = entity_id(hass)
+    state = hass.states.get(update_id)
+    assert state.attributes["latest_version"] == offered
+    assert state.attributes["installed_version"] == "1.7"
+
+    if installed != "1.7":
+        # The BLE decoder always produces two numbers. Inject the malformed
+        # version in a fresh snapshot, not in the cached state shown above.
+        read_snapshot = coordinator.link.async_snapshot
+
+        async def snapshot(*args):
+            data, settings, schedules = await read_snapshot(*args)
+            return replace(data, ui_version=installed), settings, schedules
+
+        monkeypatch.setattr(coordinator.link, "async_snapshot", snapshot)
+
+    async def unexpected(*args):
+        pytest.fail("An uncomparable version must not be downloaded or flashed")
+
+    monkeypatch.setattr(cloud, "async_download", unexpected)
+    monkeypatch.setattr(coordinator.link, "async_flash", unexpected)
+    with pytest.raises(HomeAssistantError) as raised:
+        await hass.services.async_call(
+            "update", "install", {"entity_id": update_id}, blocking=True
+        )
+
+    assert raised.value.translation_domain == DOMAIN
+    assert raised.value.translation_key == "firmware_download_failed"
+    assert raised.value.translation_placeholders == {
+        "error": f"Can't compare installed version {installed} with offer {offered}"
+    }
+    state = hass.states.get(update_id)
+    assert state.attributes["installed_version"] == installed
+    assert state.attributes["in_progress"] is False
+
+
+@pytest.mark.usefixtures("signed_in")
+async def test_install_rejects_a_cached_installed_version(
+    hass, fake_bt, dimplex, monkeypatch
+) -> None:
+    from custom_components.dimplex_ble.errors import HeaterUnavailableError
+
+    proxy = heater(fake_bt)
+    coordinator = await setup(hass, make_entry(hass))
+    proxy.read_error = HeaterUnavailableError("gone")
+
+    async def unexpected(*args):
+        pytest.fail("A cached installed version must not authorize an update")
+
+    monkeypatch.setattr(cloud, "async_download", unexpected)
+    monkeypatch.setattr(coordinator.link, "async_flash", unexpected)
+    with pytest.raises(HomeAssistantError) as raised:
+        await hass.services.async_call(
+            "update", "install", {"entity_id": entity_id(hass)}, blocking=True
+        )
+
+    assert raised.value.translation_domain == DOMAIN
+    assert raised.value.translation_key == "firmware_version_unverified"
+    state = hass.states.get(entity_id(hass))
+    assert state.attributes["installed_version"] == "1.7"
+    assert state.attributes["in_progress"] is False
 
 
 @pytest.mark.usefixtures("signed_in")
@@ -615,18 +773,29 @@ async def test_the_shared_session_outlives_a_heater_reload(hass, fake_bt) -> Non
 
 
 @pytest.mark.usefixtures("signed_in")
+@pytest.mark.parametrize("cached_match", [False, True])
 async def test_an_unconfirmed_version_is_reported(
-    hass, fake_bt, dimplex, monkeypatch
+    hass, fake_bt, dimplex, monkeypatch, cached_match
 ) -> None:
-    """Codex review: never report success while the heater keeps 1.7."""
-    heater(fake_bt)
+    """Only a live read can confirm the requested firmware version."""
+    from custom_components.dimplex_ble import update
+    from custom_components.dimplex_ble.errors import HeaterUnavailableError
+
+    proxy = heater(fake_bt)
     coordinator = await setup(hass, make_entry(hass))
 
     async def download(session, firmware):
         return b"zip"
 
     async def flash(img, progress):
-        return None  # the heater keeps its old firmware
+        if cached_match:
+            proxy.values[UI_VERSION] = b"\x01\x05\x00"
+            await coordinator.async_refresh()  # A poll before confirmation caches 5.0.
+            proxy.read_error = HeaterUnavailableError("gone")
+
+    if cached_match:
+        # A single failed poll deliberately leaves the matching cache visible.
+        monkeypatch.setattr(update, "CONFIRM_ATTEMPTS", 1)
 
     monkeypatch.setattr(cloud, "async_download", download)
     monkeypatch.setattr(ota, "load_release", lambda z, ep: ota.Image(ep, "5.0", b"x"))
@@ -638,8 +807,11 @@ async def test_an_unconfirmed_version_is_reported(
         )
     assert raised.value.translation_key == "firmware_not_confirmed"
     assert raised.value.translation_domain == DOMAIN
+    last_seen = "5.0" if cached_match else "1.7"
     assert raised.value.translation_placeholders == {
         "version": "5.0",
-        "installed": "1.7",
+        "installed": last_seen,
     }
-    assert hass.states.get(entity_id(hass)).attributes["installed_version"] == "1.7"
+    state = hass.states.get(entity_id(hass))
+    assert state.attributes["installed_version"] == last_seen
+    assert state.attributes["in_progress"] is False

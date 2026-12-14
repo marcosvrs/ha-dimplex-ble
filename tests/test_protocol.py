@@ -37,18 +37,74 @@ def test_parse_selected_version_requires_selector_and_complete_payload() -> None
     assert _parse_selected_version(b"\x01\x07", 1) is None
 
 
-@pytest.mark.parametrize("group", range(4))
-def test_gatt_uuid_candidates_include_sig_and_gdhv_bases(group: int) -> None:
-    assert gatt_uuid_candidates(group, 0x1023) == (
+def test_group_zero_uuid_candidates_prefer_the_observed_null_service() -> None:
+    assert gatt_uuid_candidates(0, 0x1023) == (
         (
-            f"00000000-000{group}-1000-8000-00805f9b34fb",
+            "00000000-0000-0000-0000-000000000000",
             "00001023-0000-1000-8000-00805f9b34fb",
         ),
         (
-            f"00000000-000{group}-474c-4e44-494d504c4558",
-            f"00001023-000{group}-474c-4e44-494d504c4558",
+            "00000000-0000-1000-8000-00805f9b34fb",
+            "00001023-0000-1000-8000-00805f9b34fb",
+        ),
+        (
+            "00000000-0000-474c-4e44-494d504c4558",
+            "00001023-0000-474c-4e44-494d504c4558",
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("group", "characteristic", "expected"),
+    [
+        (
+            1,
+            0x0008,
+            (
+                (
+                    "00000000-0001-1000-8000-00805f9b34fb",
+                    "00000008-0000-1000-8000-00805f9b34fb",
+                ),
+                (
+                    "00000000-0001-474c-4e44-494d504c4558",
+                    "00000008-0001-474c-4e44-494d504c4558",
+                ),
+            ),
+        ),
+        (
+            2,
+            0x0005,
+            (
+                (
+                    "00000000-0002-1000-8000-00805f9b34fb",
+                    "00000005-0000-1000-8000-00805f9b34fb",
+                ),
+                (
+                    "00000000-0002-474c-4e44-494d504c4558",
+                    "00000005-0002-474c-4e44-494d504c4558",
+                ),
+            ),
+        ),
+        (
+            3,
+            0x2005,
+            (
+                (
+                    "00000000-0003-1000-8000-00805f9b34fb",
+                    "00002005-0000-1000-8000-00805f9b34fb",
+                ),
+                (
+                    "00000000-0003-474c-4e44-494d504c4558",
+                    "00002005-0003-474c-4e44-494d504c4558",
+                ),
+            ),
+        ),
+    ],
+)
+def test_other_group_uuid_candidates_prefer_sig_to_gdhv(
+    group: int, characteristic: int, expected: tuple[tuple[str, str], ...]
+) -> None:
+    assert gatt_uuid_candidates(group, characteristic) == expected
 
 
 def test_away_mode_round_trips_verified_payload() -> None:
