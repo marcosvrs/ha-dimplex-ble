@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 
 from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
@@ -44,11 +45,26 @@ _SETUP_RETRY_AFTER: HassKey[dict[str, float]] = HassKey(f"{DOMAIN}_setup_retry_a
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
+_THERMOSTAT_CARD_PATH = "/dimplex_ble/dimplex-thermostat-card.js"
+_THERMOSTAT_CARD_FILE = Path(__file__).parent / "frontend" / "dimplex-thermostat-card.js"
+
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the integration's actions."""
+    """Register the integration's actions and frontend resource."""
     del config
     async_setup_services(hass)
+    if "http" in hass.config.components:
+        from homeassistant.components.http import StaticPathConfig
+
+        await hass.http.async_register_static_paths(
+            [
+                StaticPathConfig(
+                    _THERMOSTAT_CARD_PATH,
+                    str(_THERMOSTAT_CARD_FILE),
+                    cache_headers=False,
+                )
+            ]
+        )
     return True
 
 

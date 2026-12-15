@@ -49,7 +49,7 @@ Removing a heater entry deletes its two repair issues, its carried silence recor
 
 Each Python module in `custom_components/dimplex_ble` has one job:
 
-- **`__init__.py`**: sets up heater entries (link, coordinator, listeners, timers, device) and the Dimplex entry watcher, and cleans up on removal
+- **`__init__.py`**: sets up heater entries (link, coordinator, listeners, timers, device), registers the served thermostat-card JavaScript resource when HTTP is loaded, and cleans up on removal
 - **`calendar.py`**: three read-only calendars of the timer programmes (User Timer, Home All Day, Out All Day)
 - **`climate.py`**: the climate entity with Heat and Auto modes and the presets, including Boost and Away
 - **`cloud.py`**: Dimplex cloud client for sign-in, firmware lookup and download
@@ -78,7 +78,13 @@ Each Python module in `custom_components/dimplex_ble` has one job:
 - **`switch.py`**: Sound, Setback, open window detection, pre-emptive heating and Advance
 - **`update.py`**: the firmware update entity
 
-The folder also holds `manifest.json` (Bluetooth matchers, dependencies on `bluetooth_adapters` and `esphome`), `services.yaml`, `icons.json`, `translations/en.json` and `brand/`.
+The folder also holds `manifest.json` (Bluetooth matchers, dependencies on `bluetooth_adapters` and `esphome`; HTTP is an optional dependency for serving the dashboard card), `services.yaml`, `icons.json`, `translations/en.json` and `brand/`.
+
+## Dashboard thermostat card
+
+The optional `frontend/dimplex-thermostat-card.js` is served at `/dimplex_ble/dimplex-thermostat-card.js` through Home Assistant HTTP's single-file static-path registration with cache headers disabled. Registration runs only when HTTP is already loaded, so importing and setting up the integration in headless environments does not require the HTTP component. The manifest must declare the HTTP dependency so normal component ordering guarantees HTTP is loaded before this integration; that manifest change is outside this change and remains required.
+
+The card is a presentation of the existing climate entity, not a second climate or command path. It reads the read-only `programme_target_temperature` in °C for an Auto display and does not change it. Adjusting a target uses one normal `climate.set_temperature` call, matching the native climate control; in plain Auto, that existing call introduces Manual. Mode and preset selection remain available through entity more-info. Scene restoration remains governed by the climate entity's native scene behavior; no standard target is introduced for Auto, and the card does not alter scene safety.
 
 ## Connection model
 
