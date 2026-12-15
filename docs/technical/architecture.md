@@ -144,6 +144,8 @@ Only the config flow reuses a link. `HeaterLink.async_pair` leaves the link open
 
 Each heater registers a callback for every advertisement of its address, including identical repeats that change-driven callbacks skip. When the last poll failed and the advertisement came from the pinned proxy, the coordinator requests a refresh at once.
 
+After a failed connect or a GATT failure that closes the link, retries wait until the pinned proxy sees a new advertisement. A cached sighting from before the failure cannot start another connect or occupy the proxy while the heater remains silent. A fresh sighting still wakes recovery, and normal polling does not require this extra check. This does not reset a silent heater or switch to a different proxy.
+
 ### A poll, step by step
 
 The diagram shows one successful poll on a heater whose bond is intact:

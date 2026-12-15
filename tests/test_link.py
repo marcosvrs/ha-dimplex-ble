@@ -1129,6 +1129,36 @@ async def test_a_failed_connect_force_disconnects_the_heater_on_the_proxy(
     assert proxy.events.index(force) > proxy.events.index(first_connect(proxy))
 
 
+@pytest.mark.parametrize("stage", ["open", "snapshot"])
+async def test_transport_failure_waits_for_a_new_pinned_sighting(
+    hass, fake_bt, stage
+) -> None:
+    """An old sighting cannot consume another open while the heater is silent."""
+    proxy = fake_bt.add(FakeProxy(force_disconnect=True))
+    proxy.scanner.sighting_time = link_module.time.monotonic() - 10
+    error = BleakError("ESP_GATT_ERROR")
+    if stage == "open":
+        proxy.connect_error = error
+    else:
+        proxy.read_error = error
+    link = make_link(hass)
+    with pytest.raises(HeaterUnavailableError) as failure:
+        await link.async_snapshot()
+    assert failure.value.__cause__ is error
+    proxy.connect_error = proxy.read_error = None
+
+    assert link.route() is None
+    with pytest.raises(HeaterNotSeenError):
+        await link.async_snapshot()
+    assert kinds(proxy.events).count("connect") == 1
+    assert force_disconnects(proxy) == []
+
+    proxy.scanner.sighting_time = link_module.time.monotonic() + 1
+    snapshot, _, _ = await link.async_snapshot()
+    assert snapshot.setpoint_c == 21
+    assert kinds(proxy.events).count("connect") == 2
+
+
 async def test_a_missing_advertisement_does_not_force_disconnect(hass, fake_bt) -> None:
     proxy = fake_bt.add(FakeProxy(force_disconnect=True))
     proxy.sees_heater = False

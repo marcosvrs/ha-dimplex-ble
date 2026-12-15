@@ -68,10 +68,11 @@ the heater stays silent until reboot.
   (display only), max key size 16, only-accept-specified-auth 0, OOB 0, init
   key 3, response key 3.
 - `esp_ble_gap_disconnect` is called only from the handler that logs
-  `write ble disconnect request` (a central writing the disconnect
-  characteristic, known as `0/0x1012`). The app code never disconnects a link
-  by itself; the Bluetooth stack still can (for example on a supervision
-  timeout).
+  `write ble disconnect request` (a central writing `2/0x700F`, identified
+  by the [later table-to-handle join](ep4213-communications.md#group-2--settings-and-link-control)).
+  `0/0x1012` is a schedule slot, not the disconnect request. The app code never
+  disconnects a link by itself; the Bluetooth stack still can (for example
+  on a supervision timeout).
 
 ### 2.3 Teardown and restart state machine
 
@@ -185,11 +186,11 @@ Assistant drives it, including the PIN responder.
 A power cycle of the proxy also ends a paired leaked link (`0x08`,
 supervision timeout) and the bench advertises again.
 
-**Conclusion (VERIFIED on the bench):** the production stall is a leaked link
-that the proxy keeps encrypted. Bonded heaters re-encrypt it automatically, so
-the heater's only escape (a pairing timeout) never fires. Withholding the PIN
-helps only unbonded heaters. Dropping the link from the proxy with
-`esp_ble_gap_disconnect` clears it at once.
+**Conclusion (VERIFIED on the bench):** a leaked, still-encrypted link can
+keep a heater silent. Bonded heaters can re-encrypt it automatically, so a
+pairing timeout never fires. Withholding the PIN helps only unbonded heaters.
+Dropping the leaked link from the proxy with `esp_ble_gap_disconnect` cleared
+these bench cases. This does not identify the cause of every production stall.
 
 The proxy's own log for a leak: `Pending open cancelled`, `Disconnected,
 reason=0x100, freeing slot`, `hcif disc complete ... rsn 0x3e`: ESPHome frees
@@ -252,17 +253,16 @@ boot, after a factory reset and from one front-panel menu (section 2.4).
 
 ## 6. Implications
 
-- The proxy package gets `dimplex_force_disconnect`; the integration calls it
-  after every failed connect and whenever the pinned proxy does not hear the
-  heater. This is a recovery attempt, not a guarantee: it works only if the
-  proxy runs the action, the API call succeeds (`responder.py` only logs a
-  failure), the controller drops the link, and the heater's single
-  advertising restart succeeds. When all of that holds, a leaked link costs
-  about one missed update instead of days.
-- Rebooting the heater's proxy is the step to try before power-cycling a
-  heater. If the heater stays silent after that, power-cycle the heater;
-  that recovered the heaters that stalled in November
-  (`esphome-ble-findings.md`).
+- The integration calls `dimplex_force_disconnect` after an unresolved open
+  timeout on the same live proxy, and only if a slot is free and the proxy
+  does not report a tracked connection to that heater. A missing advertisement
+  or completed GATT error is not sufficient. The API request does not
+  confirm Bluetooth link-down or resumed advertising.
+- Compare the pinned proxy with other scanners and, if possible, with a phone
+  beside the heater before resetting anything. A proxy reboot recovered one
+  reproduced leaked link, but interrupts every heater using that proxy.
+  A heater-only power cycle recovered other silent heaters. Neither result
+  establishes the cause of an unrelated dropout.
 - Never subscribe a second client to a production proxy's raw
   advertisements. In this installation it silenced the heaters on that proxy
   for Home Assistant; a proxy restart (4 Dec) or a Home Assistant restart
