@@ -780,6 +780,9 @@ class HeaterLink:
                     ("lcd_timeout", (2, 0x100B)),
                     ("backlight_configuration", (3, 0x1022)),
                     ("backlight_level", (3, 0x1029)),
+                    ("software_checksum", (3, 0x200B)),
+                    ("firmware_build_date", (3, 0x200C)),
+                    ("software_modification", (3, 0x200D)),
                 )
             }
             records["schedule_day"] = await _read_selector(client, SCHEDULE, selector)

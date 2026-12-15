@@ -714,6 +714,9 @@ async def test_capture_protocol_restricts_reads_and_only_writes_a_selector(
             "lcd_timeout": "05" if has_lcd_timeout else None,
             "backlight_configuration": "00 00 00 00",
             "backlight_level": "9e ff 96",
+            "software_checksum": None,
+            "firmware_build_date": None,
+            "software_modification": None,
             "schedule_day": day.hex(" "),
         }
     }

@@ -344,7 +344,7 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
         await self.coordinator.async_set_heating_mode(encode_preset_mode(preset_mode))
 
     async def _async_start_boost(self) -> None:
-        """Start Boost at the heater's Boost temperature for the chosen length."""
+        """Request the configured Boost duration at the heater's Boost temperature."""
         if self._boosting:
             return
         data = self.coordinator.data
@@ -361,5 +361,7 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="boost_unavailable"
             )
-        minutes = settings.boost_minutes(self.coordinator.hass)
+        minutes = settings.heater_boost_minutes(
+            self.coordinator.hass, self.coordinator.config_entry.options
+        )
         await self.coordinator.async_start_boost(minutes, temperature)

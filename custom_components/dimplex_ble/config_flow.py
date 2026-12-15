@@ -58,6 +58,7 @@ from .firmware import account
 from .link import HeaterLink
 from .protocol import BOOST_MAX_MINUTES
 from .settings import (
+    CONF_BOOST_MINUTES_OVERRIDE,
     CONF_REFRESH_TOKEN,
     SETTINGS_UNIQUE_ID,
     is_settings_entry,
@@ -849,6 +850,27 @@ def _sign_in_fields(*, required: bool) -> dict[Any, Any]:
 _SIGNUP = {"signup_url": cloud.SIGNUP_URL}
 
 
+class _BoostMinutesSelector(NumberSelector):
+    """A number box that validates whole Boost minutes, not just the range."""
+
+    def __call__(self, data: Any) -> int:
+        minutes = super().__call__(data)
+        if isinstance(data, bool) or not minutes.is_integer():
+            raise probatio.Invalid("Boost length must be a whole number of minutes")
+        return int(minutes)
+
+
+_BOOST_MINUTES_SELECTOR = _BoostMinutesSelector(
+    NumberSelectorConfig(
+        min=1,
+        max=BOOST_MAX_MINUTES,
+        step=1,
+        unit_of_measurement=UnitOfTime.MINUTES,
+        mode=NumberSelectorMode.BOX,
+    )
+)
+
+
 def _settings_schema(values: Mapping[str, Any], *, sign_in: bool) -> probatio.Schema:
     """Clock sync, Boost length and (until signed in) the Dimplex sign-in."""
     schema: dict[Any, Any] = {
@@ -858,15 +880,7 @@ def _settings_schema(values: Mapping[str, Any], *, sign_in: bool) -> probatio.Sc
         probatio.Required(
             CONF_BOOST_MINUTES,
             default=values.get(CONF_BOOST_MINUTES, DEFAULT_BOOST_MINUTES),
-        ): NumberSelector(
-            NumberSelectorConfig(
-                min=1,
-                max=BOOST_MAX_MINUTES,
-                step=1,
-                unit_of_measurement=UnitOfTime.MINUTES,
-                mode=NumberSelectorMode.BOX,
-            )
-        ),
+        ): _BOOST_MINUTES_SELECTOR,
     }
     if sign_in:
         schema.update(_sign_in_fields(required=False))
@@ -874,9 +888,18 @@ def _settings_schema(values: Mapping[str, Any], *, sign_in: bool) -> probatio.Sc
 
 
 def _heater_options_schema(values: Mapping[str, Any]) -> probatio.Schema:
-    """Explicitly opt into per-heater Assist write capabilities."""
+    """Configure this heater's requested Boost length and Assist permissions."""
+    override = values.get(CONF_BOOST_MINUTES_OVERRIDE)
+    override_key = (
+        probatio.Optional(CONF_BOOST_MINUTES_OVERRIDE)
+        if override is None
+        else probatio.Optional(
+            CONF_BOOST_MINUTES_OVERRIDE, description={"suggested_value": override}
+        )
+    )
     return probatio.Schema(
         {
+            override_key: _BOOST_MINUTES_SELECTOR,
             probatio.Required(
                 CONF_ASSIST_SCHEDULE_WRITES,
                 default=values.get(CONF_ASSIST_SCHEDULE_WRITES, False),
@@ -890,10 +913,10 @@ def _heater_options_schema(values: Mapping[str, Any]) -> probatio.Schema:
 
 
 def _shared_options(user_input: Mapping[str, Any]) -> dict[str, Any]:
-    """The number selector returns a float; the heater takes whole minutes."""
+    """Extract the shared settings from validated form input."""
     return {
         CONF_SYNC_CLOCK: bool(user_input[CONF_SYNC_CLOCK]),
-        CONF_BOOST_MINUTES: int(user_input[CONF_BOOST_MINUTES]),
+        CONF_BOOST_MINUTES: user_input[CONF_BOOST_MINUTES],
     }
 
 
@@ -937,7 +960,9 @@ class DimplexOptionsFlow(OptionsFlow):
                     self.hass.config_entries.async_update_entry(
                         entry, data={**entry.data, CONF_REFRESH_TOKEN: token}
                     )
-                return self.async_create_entry(data=_shared_options(user_input))
+                return self.async_create_entry(
+                    data={**entry.options, **_shared_options(user_input)}
+                )
             errors["base"] = error
         return self.async_show_form(
             step_id="init",
@@ -951,20 +976,24 @@ class DimplexOptionsFlow(OptionsFlow):
     async def async_step_heater(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Configure Assist write exposure on this heater only."""
+        """Configure this heater's Boost length and Assist write exposure."""
         entry = self.config_entry
         if user_input is not None:
-            return self.async_create_entry(
-                data={
-                    **entry.options,
-                    CONF_ASSIST_SCHEDULE_WRITES: bool(
-                        user_input[CONF_ASSIST_SCHEDULE_WRITES]
-                    ),
-                    CONF_ASSIST_SETTING_WRITES: bool(
-                        user_input[CONF_ASSIST_SETTING_WRITES]
-                    ),
-                }
-            )
+            options = {
+                **entry.options,
+                CONF_ASSIST_SCHEDULE_WRITES: bool(
+                    user_input[CONF_ASSIST_SCHEDULE_WRITES]
+                ),
+                CONF_ASSIST_SETTING_WRITES: bool(
+                    user_input[CONF_ASSIST_SETTING_WRITES]
+                ),
+            }
+            minutes = user_input.get(CONF_BOOST_MINUTES_OVERRIDE)
+            if minutes is None:
+                options.pop(CONF_BOOST_MINUTES_OVERRIDE, None)
+            else:
+                options[CONF_BOOST_MINUTES_OVERRIDE] = minutes
+            return self.async_create_entry(data=options)
         return self.async_show_form(
             step_id="heater",
             data_schema=_heater_options_schema(entry.options),

@@ -72,8 +72,10 @@ To add it, go to **Settings** > **Devices & services** > **Dimplex BLE**, select
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Sync the heater clock** | On | Sets the heater clock to Home Assistant's time when it is more than a minute off. The timer programmes run on the heater clock. |
-| **Boost length** | 60 min | How long Boost runs, 1 to 240 minutes. |
+| **Boost length** | 60 min | How long Home Assistant requests Boost to run, 1 to 240 minutes. |
 | **Dimplex email**, **Dimplex password** | Empty | Your Dimplex (ConfigR) account, needed only for firmware updates. Home Assistant keeps a sign-in token, not the password. |
+
+To override the shared Boost length, select **Configure** on the individual heater and enter its **Boost length**. Leave it blank to use the shared value. This does not change the heater's saved maximum; Home Assistant rejects a request above the maximum it reads from the heater.
 
 If Dimplex stops accepting the sign-in, Home Assistant asks you to sign in again.
 
