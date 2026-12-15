@@ -1,6 +1,7 @@
 {
   "domain": "dimplex_ble",
   "name": "Dimplex BLE",
+  "after_dependencies": ["http"],
   "bluetooth": [
     {"local_name": "AL0*"},
     {"local_name": "AL1*"},

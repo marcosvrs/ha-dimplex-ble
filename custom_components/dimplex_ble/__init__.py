@@ -46,7 +46,9 @@ _SETUP_RETRY_AFTER: HassKey[dict[str, float]] = HassKey(f"{DOMAIN}_setup_retry_a
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _THERMOSTAT_CARD_PATH = "/dimplex_ble/dimplex-thermostat-card.js"
-_THERMOSTAT_CARD_FILE = Path(__file__).parent / "frontend" / "dimplex-thermostat-card.js"
+_THERMOSTAT_CARD_FILE = (
+    Path(__file__).parent / "frontend" / "dimplex-thermostat-card.js"
+)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
