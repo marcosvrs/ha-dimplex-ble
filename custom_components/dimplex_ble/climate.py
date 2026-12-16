@@ -94,6 +94,7 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
     # The schedule Auto resumes; updated whenever the heater reports one.
     _last_schedule = PRESET_USER_TIMER
     _shown_programme_target: float | None = None
+    _auto_request_context: str | None = None
 
     def __init__(self, coordinator: DimplexCoordinator) -> None:
         """Start from the programme the first poll found, not a default."""
@@ -140,8 +141,6 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
             return [preset for preset in presets if preset != PRESET_BOOST]
         return presets
 
-    # Auto's programme target is telemetry, not a restorable climate setpoint:
-    # HA scene replay treats the standard target_temperature as a user override.
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
     )
@@ -209,15 +208,10 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
 
     @property
     def native_target_temperature(self) -> float | None:
-        """Return the target for modes with a restorable climate setpoint.
-
-        Auto's projected programme target is exposed separately as telemetry;
-        Home Assistant restores the standard target_temperature attribute by
-        calling set_temperature, which would otherwise switch the heater to Manual.
-        """
+        """Return the active target for Home Assistant's native thermostat."""
         data = self.coordinator.data
         if self.hvac_mode == HVACMode.AUTO and not self._boosting:
-            return None
+            return self._programme_target_temperature
         if (
             data is not None
             and data.away_active
@@ -245,23 +239,17 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, str | int | float] | None:
-        """Expose active Away details and Auto's projected programme target."""
+        """Expose active Away details."""
         data = self.coordinator.data
-        if data is None:
+        if data is None or not data.away_active:
             return None
-        target = self._programme_target_temperature
-        if target is None and not data.away_active:
-            return None
-        attributes: dict[str, str | int | float] = (
-            {} if target is None else {"programme_target_temperature": target}
-        )
-        if data.away_active:
-            if data.away_until is not None:
-                attributes["away_until"] = data.away_until.replace(
-                    tzinfo=dt_util.get_default_time_zone()
-                ).isoformat()
-            if data.away_target_temperature_c is not None:
-                attributes["away_target_temperature"] = data.away_target_temperature_c
+        attributes: dict[str, str | int | float] = {}
+        if data.away_until is not None:
+            attributes["away_until"] = data.away_until.replace(
+                tzinfo=dt_util.get_default_time_zone()
+            ).isoformat()
+        if data.away_target_temperature_c is not None:
+            attributes["away_target_temperature"] = data.away_target_temperature_c
         return attributes or None
 
     @property
@@ -303,17 +291,27 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
                 translation_domain=DOMAIN,
                 translation_key="invalid_hvac_mode",
             )
-        if self.hvac_mode == hvac_mode:
-            return  # idempotent: a running Boost keeps running
-        await self.coordinator.async_set_heating_mode(
-            encode_preset_mode(self._last_schedule)
-            if hvac_mode == HVACMode.AUTO
-            else encode_preset_mode(PRESET_MANUAL)
-        )
+        context = self._context
+        self._auto_request_context = None
+        if self.hvac_mode != hvac_mode:
+            await self.coordinator.async_set_heating_mode(
+                encode_preset_mode(self._last_schedule)
+                if hvac_mode == HVACMode.AUTO
+                else encode_preset_mode(PRESET_MANUAL)
+            )
+        # HA replays a scene with consecutive mode and temperature calls
+        # carrying the same service context. The captured Auto target is
+        # a reading; do not restore it as a new Manual setpoint.
+        if hvac_mode == HVACMode.AUTO and not self._boosting and context is not None:
+            self._auto_request_context = context.id
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Show and write a whole-degree Celsius target where the heater holds it."""
         requested_mode = kwargs.get(ATTR_HVAC_MODE)
+        if self._context is not None and self._context.id == self._auto_request_context:
+            self._auto_request_context = None
+            if requested_mode is None and not self._boosting:
+                return
         # During Boost the target is Boost's temperature, in either mode.
         allowed = self.hvac_mode if self._boosting else HVACMode.HEAT
         if requested_mode not in (None, allowed):
@@ -328,6 +326,8 @@ class DimplexClimate(DimplexEntity, ClimateEntity):
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Show and write a verified operating preset."""
+        if self._context is not None and self._context.id == self._auto_request_context:
+            self._auto_request_context = None
         # HA checks the preset against the active mode's list before this call.
         if preset_mode not in PRESET_MODES:
             raise ServiceValidationError(

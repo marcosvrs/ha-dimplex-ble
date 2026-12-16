@@ -34,9 +34,11 @@ EQUIVALENT_MUTANTS = frozenset(
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_18",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ__init____mutmut_22",
         "custom_components.dimplex_ble.link.xǁHeaterLinkǁ_release_responder__mutmut_1",
-        # HA chooses the file response by truthiness of cache_headers.
-        # This route serves one file (not a directory), so None also disables caching.
-        "custom_components.dimplex_ble.x_async_setup__mutmut_8",
+        # A cleared context cannot match a HA-generated nonempty context ID:
+        # the empty-string mutants and None both disarm the Auto replay guard.
+        "custom_components.dimplex_ble.climate.xǁDimplexClimateǁasync_set_hvac_mode__mutmut_9",
+        "custom_components.dimplex_ble.climate.xǁDimplexClimateǁasync_set_preset_mode__mutmut_4",
+        "custom_components.dimplex_ble.climate.xǁDimplexClimateǁasync_set_temperature__mutmut_6",
         # Replay has no work after its loop; return and break both exit the
         # lock and execute the same finally block.
         "custom_components.dimplex_ble.schedules.xǁTimerProgrammesǁ_async_apply_pending__mutmut_1",

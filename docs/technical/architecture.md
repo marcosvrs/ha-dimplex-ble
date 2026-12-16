@@ -49,7 +49,7 @@ Removing a heater entry deletes its two repair issues, its carried silence recor
 
 Each Python module in `custom_components/dimplex_ble` has one job:
 
-- **`__init__.py`**: sets up heater entries (link, coordinator, listeners, timers, device), registers the served thermostat-card JavaScript resource when HTTP is loaded, and cleans up on removal
+- **`__init__.py`**: sets up heater entries (link, coordinator, listeners, timers, device) and cleans up on removal
 - **`calendar.py`**: three read-only calendars of the timer programmes (User Timer, Home All Day, Out All Day)
 - **`climate.py`**: the climate entity with Heat and Auto modes and the presets, including Boost and Away
 - **`cloud.py`**: Dimplex cloud client for sign-in, firmware lookup and download
@@ -78,13 +78,7 @@ Each Python module in `custom_components/dimplex_ble` has one job:
 - **`switch.py`**: Sound, Setback, open window detection, pre-emptive heating and Advance
 - **`update.py`**: the firmware update entity
 
-The folder also holds `manifest.json` (Bluetooth matchers, dependencies on `bluetooth_adapters` and `esphome`; HTTP is an optional dependency for serving the dashboard card), `services.yaml`, `icons.json`, `translations/en.json` and `brand/`.
-
-## Dashboard thermostat card
-
-The optional `frontend/dimplex-thermostat-card.js` is served at `/dimplex_ble/dimplex-thermostat-card.js` through Home Assistant HTTP's single-file static-path registration with cache headers disabled. Registration runs only when HTTP is already loaded, so importing and setting up the integration in headless environments does not require the HTTP component. The manifest must declare the HTTP dependency so normal component ordering guarantees HTTP is loaded before this integration; that manifest change is outside this change and remains required.
-
-The card is a presentation of the existing climate entity, not a second climate or command path. It reads the read-only `programme_target_temperature` in °C for an Auto display and does not change it. Adjusting a target uses one normal `climate.set_temperature` call, matching the native climate control; in plain Auto, that existing call introduces Manual. Mode and preset selection remain available through entity more-info. Scene restoration remains governed by the climate entity's native scene behavior; no standard target is introduced for Auto, and the card does not alter scene safety.
+The folder also holds `manifest.json` (Bluetooth matchers and dependencies on `bluetooth_adapters` and `esphome`), `services.yaml`, `icons.json`, `translations/en.json` and `brand/`.
 
 ## Connection model
 
@@ -353,7 +347,7 @@ async_show(fields, settings)
 
 A mode change also shows the target that mode holds, because the heater keeps one per mode. Frost Protect holds 7 °C (`FROST_PROTECT_TEMPERATURE_C`). Manual and Eco each keep their own setpoint, so the coordinator remembers the setpoint every poll reports in Manual or Eco with Boost's minutes read as 0, and shows it with the new mode. During Boost the setpoint is Boost's: a target set then keeps the memory, and a poll that overlaps ending Boost (the heater restores the mode's setpoint within 1.5 seconds) teaches nothing. It learns only from polls, which report the mode the heater filed the setpoint under: a setpoint write forgets every remembered target before it is sent and again when it ends, and a poll that started before the write ended teaches nothing (`_mode_targets_epoch`), because a Manual setpoint of 19 °C or less makes the heater report Eco, and a failed write may still have arrived. A mode not seen since setup or since that write shows no target until the confirming poll, never the previous mode's. A mode write that keeps the mode, or selects a timer programme, leaves the shown target alone. A target changed on the heater's buttons in the other mode shows the remembered value until that poll corrects it. In Home Assistant history before this, every switch showed the previous mode's target for 15 to 35 seconds (2026-12-03 to 2026-12-08). Timer programmes and Away need nothing extra: their target comes from their own records.
 
-In Auto, the projected schedule target is the read-only `programme_target_temperature` attribute in °C, not the thermostat's `temperature` attribute. This lets a Home Assistant scene restore the programme without issuing a temperature override. Explicit `climate.set_temperature` calls still write to the heater.
+In Auto, the native thermostat target follows the active programme. When Home Assistant replays an Auto scene, its saved temperature is not written back as a Manual override. A separate `climate.set_temperature` request still adjusts the target normally.
 
 A decision that depends on the mode is made under the Away lock, which every mode, Away and Boost write holds. There the shown mode is the one last written or reported, never a request still on its way. `async_set_target` routes the climate target this way (setpoint, Away temperature, or Manual with the setpoint from a timer programme), and `async_set_advance` checks for a timer programme. The diagnostics list the fields and settings still being written under `coordinator.requested`.
 
