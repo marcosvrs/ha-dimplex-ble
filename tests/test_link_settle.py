@@ -119,6 +119,7 @@ async def test_after_a_connect_timeout_the_next_one_waits_the_settle_time(
         await link.async_snapshot()
     proxy.connect_error = None
     clock.now += 4.0
+    proxy.scanner.sighting_time = clock.now  # a new advertisement after the failure
 
     await link.async_snapshot()
 
@@ -136,6 +137,8 @@ async def test_only_a_submitted_force_disconnect_starts_the_settle_time(
         await link.async_snapshot()
     proxy.on_arm = proxy.connect_error = None
     proxy.api_connected = True
+    clock.now += 1.0
+    proxy.scanner.sighting_time = clock.now
     await link.async_snapshot()
     assert clock.sleeps == []
 
