@@ -833,7 +833,7 @@ class DimplexBleConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-def _sign_in_fields(*, required: bool) -> dict[Any, Any]:
+def _sign_in_fields(*, required: bool = False) -> dict[Any, Any]:
     key = probatio.Required if required else probatio.Optional
     return {
         key(CONF_EMAIL): TextSelector(
@@ -883,7 +883,7 @@ def _settings_schema(values: Mapping[str, Any], *, sign_in: bool) -> probatio.Sc
         ): _BOOST_MINUTES_SELECTOR,
     }
     if sign_in:
-        schema.update(_sign_in_fields(required=False))
+        schema.update(_sign_in_fields())
     return probatio.Schema(schema)
 
 

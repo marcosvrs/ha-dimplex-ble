@@ -498,7 +498,6 @@ class HeaterLink:
         self._lock = asyncio.Lock()
         self._client: BaseBleakClient | None = None
         self._scanner: BaseHaScanner | None = None
-        self._retry_sighting_after: float | None = None
         self._closed = False
         # Serializes this link's responder arm/deliver/clear; ``_owns_responder``
         # is set only while this link's pairing holds the proxy's security lock.
@@ -506,6 +505,7 @@ class HeaterLink:
         self._owns_responder = False
         # This link's lease on its proxy (see _ProxyLinks), while it holds one.
         self._lease: object | None = None
+        self._retry_sighting_after: float | None = None
 
     @property
     def connected(self) -> bool:

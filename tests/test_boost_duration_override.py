@@ -53,7 +53,10 @@ async def test_boost_requests_follow_override_changes_and_clearing(
     climate = DimplexClimate(coordinator)
 
     form = await hass.config_entries.options.async_init(entry.entry_id)
-    assert CONF_BOOST_MINUTES_OVERRIDE not in form["data_schema"](_ASSIST_OPTIONS)
+    schema = form["data_schema"]
+    key = next(key for key in schema.schema if key == CONF_BOOST_MINUTES_OVERRIDE)
+    assert "suggested_value" not in (key.description or {})
+    assert CONF_BOOST_MINUTES_OVERRIDE not in schema(_ASSIST_OPTIONS)
     await climate.async_set_preset_mode("boost")
 
     for minutes in (1, 240):
@@ -102,10 +105,14 @@ async def test_boost_override_rejects_invalid_minutes(
     entry = add_heater(hass)
     form = await hass.config_entries.options.async_init(entry.entry_id)
 
-    with pytest.raises(InvalidData):
+    with pytest.raises(InvalidData) as failure:
         await hass.config_entries.options.async_configure(
             form["flow_id"],
             {**_ASSIST_OPTIONS, CONF_BOOST_MINUTES_OVERRIDE: invalid_minutes},
         )
+    if invalid_minutes in (1.5, True):
+        assert failure.value.schema_errors == {
+            CONF_BOOST_MINUTES_OVERRIDE: "Boost length must be a whole number of minutes"
+        }
 
     assert CONF_BOOST_MINUTES_OVERRIDE not in entry.options

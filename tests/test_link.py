@@ -657,11 +657,15 @@ async def test_cancel_during_connect_waits_for_connect_then_closes(
     assert kinds(proxy.events) == ["action", "connect", "disconnect", "action"]
 
 
-async def test_cancel_during_failing_connect_needs_no_disconnect(hass, fake_bt) -> None:
+async def test_cancel_during_failing_connect_waits_for_a_fresh_sighting(
+    hass, fake_bt
+) -> None:
     proxy = fake_bt.add()
+    proxy.scanner.sighting_time = link_module.time.monotonic() - 10
     proxy.connect_gate = hass.loop.create_future()
     proxy.connect_error = TimeoutError()
-    task = hass.async_create_task(make_link(hass).async_snapshot())
+    link = make_link(hass)
+    task = hass.async_create_task(link.async_snapshot())
     await asyncio.sleep(0)
     task.cancel()
     await asyncio.sleep(0)
@@ -670,6 +674,16 @@ async def test_cancel_during_failing_connect_needs_no_disconnect(hass, fake_bt) 
     with pytest.raises(asyncio.CancelledError):
         await task
     assert kinds(proxy.events) == ["action", "connect", "action"]
+
+    proxy.connect_error = None
+    with pytest.raises(HeaterNotSeenError):
+        await link.async_snapshot()
+    assert kinds(proxy.events).count("connect") == 1
+
+    proxy.scanner.sighting_time = link_module.time.monotonic() + 1
+    snapshot, _, _ = await link.async_snapshot()
+    assert snapshot.setpoint_c == 21
+    assert kinds(proxy.events).count("connect") == 2
 
 
 async def test_snapshot_reads_every_verified_setting(hass, fake_bt) -> None:
