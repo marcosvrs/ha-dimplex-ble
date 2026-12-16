@@ -72,8 +72,10 @@ To add it, go to **Settings** > **Devices & services** > **Dimplex BLE**, select
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Sync the heater clock** | On | Sets the heater clock to Home Assistant's time when it is more than a minute off. The timer programmes run on the heater clock. |
-| **Boost length** | 60 min | How long Boost runs, 1 to 240 minutes. |
+| **Boost length** | 60 min | How long Home Assistant requests Boost to run, 1 to 240 minutes. |
 | **Dimplex email**, **Dimplex password** | Empty | Your Dimplex (ConfigR) account, needed only for firmware updates. Home Assistant keeps a sign-in token, not the password. |
+
+To override the shared Boost length, select **Configure** on the individual heater and enter its **Boost length**. Leave it blank to use the shared value. This does not change the heater's saved maximum; Home Assistant rejects a request above the maximum it reads from the heater.
 
 If Dimplex stops accepting the sign-in, Home Assistant asks you to sign in again.
 
@@ -91,6 +93,24 @@ The thermostat shows the room temperature to 0.1 °C and whether the heater is h
 
 - **Heat** holds the temperature you set, in whole degrees. Presets: **Manual**, **Eco**, **Frost Protect**, **Boost**, **Away**.
 - **Auto** follows the heater's timer programme. The target shows what the programme holds now: the period's temperature, or between periods the Setback temperature. With Setback off the heater doesn't heat between periods, and the target is empty. **Advance** swaps this until the next period starts: during a period the target is then the Setback temperature (or empty), and between periods it is the heater's setpoint. While the programme runs, changing the target switches to **Heat** and **Manual**: select **Auto** to go back to the programme. Presets: **User Timer**, **Home All Day**, **Out All Day**, **Boost**, **Away**.
+
+#### Compact thermostat card
+
+The integration serves an optional compact card at `/dimplex_ble/dimplex-thermostat-card.js`. Add it as a dashboard resource:
+
+1. Go to **Settings** > **Dashboards** and open the menu in the top-right.
+2. Select **Resources** > **Add resource**.
+3. Enter `/dimplex_ble/dimplex-thermostat-card.js` and choose **JavaScript module**.
+4. In a dashboard, add a **Manual** card with this configuration:
+
+   ```yaml
+   type: custom:dimplex-thermostat-card
+   entity: climate.your_heater
+   ```
+
+Use the heater's climate entity ID for `entity`. The card shows the current mode and target and provides explicit minus/plus controls. It changes only the target: the climate entity's maintained mode and preset remain in effect. To choose another mode or preset, use the entity's more-info dialog. The card is an alternative presentation of the existing climate entity, not another climate entity or control path.
+
+In Auto, the card displays the read-only `programme_target_temperature` value in °C when one is available; it does not display a standard thermostat target as the programme target or treat the programme temperature as writable. Changing the card target in Auto has the same effect as changing the native climate entity target: the integration's existing single `climate.set_temperature` call introduces Manual. It does not leave the heater in Auto or preserve the timer programme. Select Auto again through more-info to resume the programme. This is different from scene restoration: scenes preserve the scene's native target, and changing scene behavior to match the card is not intended.
 
 **Boost** heats to the Boost temperature for the Boost length, then returns to the previous mode. **Away** holds the Away temperature until the Away return time, then returns to the previous mode. During Boost, changing the target changes the temperature of the running Boost, in either mode. During Away the target is the Away temperature, changing it changes the Away temperature, and Boost isn't offered. The heaters have no off mode. The lowest setting is **Frost Protect** (7 °C).
 

@@ -7,6 +7,8 @@ defaults.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 
@@ -17,6 +19,8 @@ from .const import (
     DEFAULT_SYNC_CLOCK,
     DOMAIN,
 )
+
+CONF_BOOST_MINUTES_OVERRIDE = "boost_minutes_override"
 
 SETTINGS_UNIQUE_ID = "dimplex_settings"
 CONF_REFRESH_TOKEN = "refresh_token"
@@ -55,6 +59,13 @@ def boost_minutes(hass: HomeAssistant) -> int:
         if entry is None
         else entry.options.get(CONF_BOOST_MINUTES, DEFAULT_BOOST_MINUTES)
     )
+
+
+@callback
+def heater_boost_minutes(hass: HomeAssistant, options: Mapping[str, object]) -> int:
+    """Return a heater's requested Boost length, falling back to shared settings."""
+    override = options.get(CONF_BOOST_MINUTES_OVERRIDE)
+    return override if isinstance(override, int) else boost_minutes(hass)
 
 
 @callback

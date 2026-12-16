@@ -140,18 +140,20 @@
         },
         "data_description": {
           "sync_clock": "Sets the heater clock to Home Assistant's time when it is more than a minute off. Timer schedules run on the heater clock.",
-          "boost_minutes": "How long the Boost preset heats at the heater's Boost temperature (1–240 min).",
+          "boost_minutes": "How long Home Assistant requests Boost to run by default (1–240 min). This does not change the heater's Boost limits.",
           "email": "For firmware updates: your Dimplex (ConfigR) account. Home Assistant keeps only a sign-in token, not the password. Leave empty for no updates. No account? [Create one]({signup_url}) with **Sign up now**."
         }
       },
       "heater": {
-        "title": "Assist controls for this heater",
-        "description": "Choose which additional controls an AI assistant can use on entities you expose to Assist.",
+        "title": "Heater settings",
+        "description": "Set this heater's Boost length in Home Assistant and choose which additional controls an AI assistant can use on entities you expose to Assist.",
         "data": {
+          "boost_minutes_override": "Boost length",
           "assist_schedule_writes": "Allow Assist to edit timer programmes",
           "assist_setting_writes": "Allow Assist to change heater modes and settings"
         },
         "data_description": {
+          "boost_minutes_override": "Leave blank to use the shared Dimplex setting. This changes how long Home Assistant requests Boost to run (1–240 min), not the heater's Boost limits.",
           "assist_schedule_writes": "Allows verified one-day edits on exposed timer calendars. An offline heater is not queued for a later AI write.",
           "assist_setting_writes": "Allows changing modes, presets, or settings on the relevant exposed entity, including starting Away or Boost."
         }

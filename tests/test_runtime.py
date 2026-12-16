@@ -560,6 +560,23 @@ async def test_sound_is_read_on_its_own_slow_schedule(hass, fake_bt) -> None:
     assert coordinator.settings.get(SOUND) == b"\x00\x00\x00"
 
 
+async def test_dashboard_can_load_only_the_public_thermostat_module(
+    hass, hass_client
+) -> None:
+    assert await async_setup_component(hass, "http", {})
+    assert await setup(hass, add_settings(hass))
+    client = await hass_client()
+
+    response = await client.get("/dimplex_ble/dimplex-thermostat-card.js")
+    assert response.status == 200
+    assert response.content_type in ("text/javascript", "application/javascript")
+    assert "dimplex-thermostat-card" in await response.text()
+    assert "max-age" not in response.headers.get("Cache-Control", "")
+
+    sibling = await client.get("/dimplex_ble/manifest.json")
+    assert sibling.status == 404
+
+
 async def test_settings_diagnostics_download_excludes_sign_in(hass, hass_client) -> None:
     credential = "test-refresh-token-must-not-be-exported"
     entry = add_settings(
@@ -714,6 +731,9 @@ async def test_capture_protocol_restricts_reads_and_only_writes_a_selector(
             "lcd_timeout": "05" if has_lcd_timeout else None,
             "backlight_configuration": "00 00 00 00",
             "backlight_level": "9e ff 96",
+            "software_checksum": None,
+            "firmware_build_date": None,
+            "software_modification": None,
             "schedule_day": day.hex(" "),
         }
     }

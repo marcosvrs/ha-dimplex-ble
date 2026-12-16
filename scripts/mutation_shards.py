@@ -9,11 +9,11 @@ PREFIX = "custom_components.dimplex_ble"
 
 # Every mutant key is "<PREFIX>.<module>.<function>__mutmut_<n>", except those of
 # the top-level functions in __init__.py, which have no module part. CI waits
-# for the slowest shard, so shards are balanced by time, not by count. link.py
-# is the slowest module per mutant (on CI 2026-12-03 its shard took over an
-# hour, the others 2-23 min), so its functions are split over three shards by
-# the first letters of their names; a function added later falls into one of
-# them, and a new class in link.py fails the partition check until it is added.
+# for the slowest shard, so shards are balanced by time, not by count. Link
+# methods are distributed by their name prefixes: on the 2026-12-16 run, shard 5
+# reached the 90-minute limit before finishing. Spread its clock, connect and
+# route methods over the two fastest shards; the final check still requires
+# every mutant to belong to exactly one shard.
 LINK = f"{PREFIX}.link"
 METHOD = f"{LINK}.xǁHeaterLinkǁ"
 PROTOCOL_FUNCTION = f"{PREFIX}.protocol.x"
@@ -56,6 +56,7 @@ SHARDS: tuple[tuple[str, ...], ...] = (
                 "const",
             )
         ),
+        f"{METHOD}_c*",
     ),
     # Shard 4 had headroom; take integration entry setup/unload off shard 3.
     (
@@ -66,12 +67,12 @@ SHARDS: tuple[tuple[str, ...], ...] = (
         f"{LINK}.xǁ_ProxyLinksǁ*",
     ),
     (
-        f"{METHOD}_[a-df-z]*",  # private methods except _e...
+        f"{METHOD}_[abdf-qs-z]*",  # private methods except _c..., _e... and _r...
         f"{PROTOCOL_FUNCTION}_[!p]*",
         f"{PROTOCOL_FUNCTION}ǁ*",
     ),
     (
-        f"{METHOD}_e*",
+        f"{METHOD}_[er]*",
         f"{METHOD}[a-z]*",
         f"{PREFIX}.schedule_keeper.*",
         f"{PREFIX}.schedules.*",

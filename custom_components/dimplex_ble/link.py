@@ -505,6 +505,7 @@ class HeaterLink:
         self._owns_responder = False
         # This link's lease on its proxy (see _ProxyLinks), while it holds one.
         self._lease: object | None = None
+        self._retry_sighting_after: float | None = None
 
     @property
     def connected(self) -> bool:
@@ -520,7 +521,11 @@ class HeaterLink:
         return (scanner, device) if device is not None else None
 
     def _device_seen_by(self, scanner: BaseHaScanner) -> BLEDevice | None:
-        """Return the device recorded by this scanner, not another proxy."""
+        """Ignore pinned sightings from before a failed BLE operation."""
+        if (after := self._retry_sighting_after) is not None:
+            last_seen = scanner.discovered_device_timestamps.get(self.address)
+            if last_seen is None or last_seen < after:
+                return None
         for seen in bluetooth.async_scanner_devices_by_address(
             self._hass, self.address
         ):
@@ -775,6 +780,9 @@ class HeaterLink:
                     ("lcd_timeout", (2, 0x100B)),
                     ("backlight_configuration", (3, 0x1022)),
                     ("backlight_level", (3, 0x1029)),
+                    ("software_checksum", (3, 0x200B)),
+                    ("firmware_build_date", (3, 0x200C)),
+                    ("software_modification", (3, 0x200D)),
                 )
             }
             records["schedule_day"] = await _read_selector(client, SCHEDULE, selector)
@@ -900,6 +908,7 @@ class HeaterLink:
                     err,
                 )
                 await self._disconnect("gatt_error")
+                self._retry_sighting_after = time.monotonic()
                 raise HeaterUnavailableError(f"GATT {op} failed") from err
             except asyncio.CancelledError:
                 await self._disconnect("cancelled")
@@ -1164,11 +1173,14 @@ class HeaterLink:
         except asyncio.CancelledError:
             # _await_to_end raises only once the connect task has ended.
             if not connect.cancelled():
-                if connect.exception() is None:
+                error = connect.exception()
+                if error is None:
                     self._client, self._scanner = client, scanner
                     await self._disconnect("cancelled_after_connect")
-                elif isinstance(connect.exception(), TimeoutError):
-                    await self._finish_timeout_cleanup(scanner)
+                elif isinstance(error, _GATT_ERRORS):
+                    if isinstance(error, TimeoutError):
+                        await self._finish_timeout_cleanup(scanner)
+                    self._retry_sighting_after = time.monotonic()
             raise
         except _GATT_ERRORS as err:
             _LOGGER.debug(
@@ -1180,6 +1192,7 @@ class HeaterLink:
             )
             if isinstance(err, TimeoutError):
                 await self._finish_timeout_cleanup(scanner)
+            self._retry_sighting_after = time.monotonic()
             raise HeaterUnavailableError("Connect failed") from err
         _LOGGER.debug(
             "CONNECT_RESULT %s ok %.2fs", self.address, time.monotonic() - started
@@ -1190,6 +1203,7 @@ class HeaterLink:
         except BaseException:
             await self._disconnect("pair_failed")
             raise
+        self._retry_sighting_after = None
         self._clock_due = True
         self._params_due = True
         return client
