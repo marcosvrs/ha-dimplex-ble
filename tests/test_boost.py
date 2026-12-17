@@ -429,7 +429,8 @@ async def test_boost_from_a_continuous_mode_is_heat_with_a_target(hass) -> None:
     coordinator.async_start_boost.assert_not_awaited()  # already running
 
 
-async def test_boost_from_a_timer_programme_stays_auto_with_a_target(hass) -> None:
+@pytest.mark.parametrize("mode", [None, HVACMode.AUTO])
+async def test_boost_from_a_timer_programme_stays_auto_with_a_target(hass, mode) -> None:
     coordinator, entity = climate(hass, minutes=29, mode_hex="010300010000")
 
     assert entity.hvac_mode == HVACMode.AUTO
@@ -438,7 +439,7 @@ async def test_boost_from_a_timer_programme_stays_auto_with_a_target(hass) -> No
     assert entity.native_target_temperature == 21
 
     coordinator.link.async_write = AsyncMock()
-    await entity.async_set_temperature(temperature=23)
+    await entity.async_set_temperature(temperature=23, hvac_mode=mode)
     coordinator.link.async_write.assert_awaited_once()  # the setpoint, in Boost
     with pytest.raises(ServiceValidationError):
         await entity.async_set_temperature(temperature=23, hvac_mode=HVACMode.HEAT)

@@ -8,12 +8,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.components.climate import ClimateEntityFeature, HVACAction, HVACMode
-from homeassistant.components.climate.const import PRESET_AWAY
+from homeassistant.components.climate.const import DATA_COMPONENT, PRESET_AWAY
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
-from homeassistant.core import State, callback
+from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_component import EntityComponent
 from homeassistant.helpers.event import async_track_state_report_event
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
@@ -634,49 +635,111 @@ async def test_rule_climate_auto_to_manual_waits_for_away_changes(hass) -> None:
     coordinator._async_write_manual.assert_not_awaited()
 
 
-async def test_rule_climate_auto_shows_programme_temperature_as_telemetry(hass) -> None:
-    """Auto targets remain visible without entering the scene-restored setpoint."""
+async def test_rule_climate_auto_shows_native_programme_temperature(hass) -> None:
+    """The native thermostat gets the scheduled rather than the stored setpoint."""
     _, coordinator = make_coordinator(
         hass, data=snapshot(mode_hex="010300000000", setpoint=8)
     )
     coordinator.settings[(0, 0x1016)] = b"\x01\x08"
     entity = DimplexClimate(coordinator)
-    assert entity.native_target_temperature is None
-    assert entity.extra_state_attributes == {"programme_target_temperature": 8.0}
+    assert entity.native_target_temperature == 8.0
 
 
-async def test_given_native_climate_scene_restore_when_auto_then_no_temperature_override(
-    hass,
-) -> None:
-    """Exercise HA's climate state reproducer with the integration's Auto state."""
-    from homeassistant.components.climate.reproduce_state import async_reproduce_states
-
+@pytest.mark.parametrize(("adjusted", "was_auto"), [(7, True), (9, True), (9, False)])
+async def test_native_auto_scene_and_direct_temperature_adjustment(
+    hass, adjusted, was_auto
+):
+    """Restore a stale Auto scene without writing its setpoint; native +/- still writes."""
     _, coordinator = make_coordinator(
         hass, data=snapshot(mode_hex="010300000000", setpoint=8)
     )
     coordinator.settings[(0, 0x1016)] = b"\x01\x08"
+    coordinator.update_interval = None
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.async_refresh = AsyncMock()
+    coordinator.link.async_write_many = AsyncMock()
+
+    assert await async_setup_component(hass, "climate", {})
     entity = DimplexClimate(coordinator)
-    entity.hass = hass
-    calls = []
-
-    async def record_call(call):
-        calls.append((call.service, call.data))
-
-    hass.services.async_register("climate", "set_hvac_mode", record_call)
-    hass.services.async_register("climate", "set_preset_mode", record_call)
-    state = State(
-        "climate.dimplex_heater",
-        entity.hvac_mode,
-        entity.state_attributes,
+    await hass.data[DATA_COMPONENT].async_add_entities([entity])
+    assert hass.states.get(entity.entity_id).attributes["temperature"] == 8.0
+    assert await async_setup_component(
+        hass,
+        "scene",
+        {
+            "scene": [
+                {
+                    "name": "Restore Dimplex timer",
+                    "entities": {
+                        entity.entity_id: {
+                            "state": "auto",
+                            "temperature": 20,
+                            "preset_mode": "user_timer",
+                        }
+                    },
+                }
+            ]
+        },
     )
+    await hass.async_block_till_done()
+    if not was_auto:
+        coordinator.async_set_updated_data(snapshot(mode_hex="020000000000", setpoint=19))
+    context = Context()
+    # An automation can already have an origin event when it calls the scene.
+    hass.bus.async_fire("test_automation_origin", context=context)
+    await hass.services.async_call(
+        "scene",
+        "turn_on",
+        {"entity_id": "scene.restore_dimplex_timer"},
+        blocking=True,
+        context=context,
+    )
+    assert hass.states.get(entity.entity_id).state == "auto"
+    programme_write = (((0, 0x1001), encode_preset_mode(PRESET_USER_TIMER)),)
+    assert [
+        call.args[0] for call in coordinator.link.async_write_many.await_args_list
+    ] == [programme_write] * (1 if was_auto else 2)
+    coordinator.link.async_write_many.reset_mock()
 
-    await async_reproduce_states(hass, [state])
+    await hass.services.async_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": entity.entity_id, "temperature": adjusted},
+        blocking=True,
+        context=context,
+    )
+    coordinator.link.async_write_many.assert_awaited_once_with(
+        (
+            ((0, 0x1001), encode_preset_mode(PRESET_MANUAL)),
+            ((0, 0x1023), encode_setpoint(adjusted)),
+        )
+    )
+    await entity.async_remove()
 
-    assert [service for service, _ in calls] == [
-        "set_hvac_mode",
-        "set_preset_mode",
-    ]
-    assert all("temperature" not in data for _, data in calls)
+
+@pytest.mark.parametrize("preset_before_target", [False, True])
+async def test_rule_climate_explicit_override_after_auto_mode(hass, preset_before_target):
+    """Explicit Heat, or a target after the preset step, is not a scene snapshot."""
+    _, coordinator = make_coordinator(hass, data=snapshot(mode_hex="010300000000"))
+    coordinator.async_refresh = AsyncMock()
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.link.async_write_many = AsyncMock()
+    entity = DimplexClimate(coordinator)
+    entity.async_set_context(Context())
+    await entity.async_set_hvac_mode(HVACMode.AUTO)
+    kwargs = {"temperature": 22}
+    if preset_before_target:
+        await entity.async_set_preset_mode(PRESET_USER_TIMER)
+        coordinator.link.async_write_many.reset_mock()
+    else:
+        kwargs["hvac_mode"] = HVACMode.HEAT
+    await entity.async_set_temperature(**kwargs)
+    coordinator.link.async_write_many.assert_awaited_once_with(
+        (
+            ((0, 0x1001), encode_preset_mode(PRESET_MANUAL)),
+            ((0, 0x1023), encode_setpoint(22)),
+        )
+    )
 
 
 async def test_rule_climate_auto_target_needs_no_setpoint(hass) -> None:
@@ -693,14 +756,13 @@ async def test_rule_climate_auto_target_needs_no_setpoint(hass) -> None:
     }
     entity = DimplexClimate(coordinator)
     if dt_util.now().time() < time(23, 59):
-        assert entity.native_target_temperature is None
-        assert entity.extra_state_attributes == {"programme_target_temperature": 20.0}
+        assert entity.native_target_temperature == 20.0
 
 
 async def test_rule_climate_rechecks_the_auto_programme_target_every_minute(
     hass, monkeypatch
 ) -> None:
-    """Only a schedule boundary reports new Auto telemetry to Home Assistant."""
+    """Only a schedule boundary reports a new native Auto target to Home Assistant."""
     from datetime import time
 
     from custom_components.dimplex_ble.protocol import SchedulePeriod
@@ -728,8 +790,7 @@ async def test_rule_climate_rechecks_the_auto_programme_target_every_minute(
     unsubscribe = async_track_state_report_event(hass, entity_id, record_report)
     try:
         state = hass.states.get(entity_id)
-        assert state.attributes["programme_target_temperature"] == 20.0
-        assert state.attributes.get("temperature") is None
+        assert state.attributes["temperature"] == 20.0
 
         fired_at = dt_util.utcnow()
         for hour, minute, expected in ((8, 59, 20.0), (9, 0, 9.0), (9, 1, 9.0)):
@@ -739,8 +800,7 @@ async def test_rule_climate_rechecks_the_auto_programme_target_every_minute(
             await hass.async_block_till_done(wait_background_tasks=True)
 
             state = hass.states.get(entity_id)
-            assert state.attributes["programme_target_temperature"] == expected
-            assert state.attributes.get("temperature") is None
+            assert state.attributes["temperature"] == expected
             assert not reports
     finally:
         unsubscribe()
