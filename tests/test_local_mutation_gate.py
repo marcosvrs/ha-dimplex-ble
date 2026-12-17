@@ -1,6 +1,7 @@
 import importlib
 import os
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -138,6 +139,72 @@ def test_environment_deduplicates_activated_venv_path(gate, monkeypatch, tmp_pat
 
     assert gate.environment()["PATH"].split(os.pathsep) == [
         str(prefix.resolve() / "bin"),
+        "/usr/bin",
+    ]
+
+
+@pytest.mark.parametrize("export_default", [False, True])
+def test_git_prepended_exec_path_normalizes_to_same_run_environment(
+    gate, monkeypatch, tmp_path, export_default
+):
+    prefix = tmp_path / ".venv"
+    monkeypatch.setattr(gate.sys, "prefix", str(prefix))
+    git_path = shutil.which("git")
+    exec_path = subprocess.check_output([git_path, "--exec-path"], text=True).strip()
+    original = os.pathsep.join([str(prefix / "bin"), "/usr/bin", "/bin"])
+    prepended = os.pathsep.join([str(prefix / "bin"), exec_path, "/usr/bin", "/bin"])
+
+    monkeypatch.setenv("PATH", original)
+    original_run_path = gate.environment()["PATH"]
+    monkeypatch.setenv("PATH", prepended)
+    if export_default:
+        monkeypatch.setenv("GIT_EXEC_PATH", exec_path)
+    assert gate.environment()["PATH"] == original_run_path
+
+
+def test_git_exec_path_normalization_preserves_real_search_path_changes(
+    gate, monkeypatch, tmp_path
+):
+    prefix = tmp_path / ".venv"
+    monkeypatch.setattr(gate.sys, "prefix", str(prefix))
+    exec_path = subprocess.check_output(["git", "--exec-path"], text=True).strip()
+    original = os.pathsep.join([str(prefix / "bin"), "/usr/bin", "/bin"])
+    changed = os.pathsep.join(
+        [str(prefix / "bin"), exec_path, "/custom/bin", "/usr/bin", "/bin"]
+    )
+
+    assert gate.normalized_path(original) != gate.normalized_path(changed)
+
+
+def test_git_exec_path_normalization_preserves_unrelated_leading_path(
+    gate, monkeypatch, tmp_path
+):
+    prefix = tmp_path / ".venv"
+    monkeypatch.setattr(gate.sys, "prefix", str(prefix))
+    unrelated = str(tmp_path / "custom-bin")
+    exec_path = subprocess.check_output(["git", "--exec-path"], text=True).strip()
+    value = os.pathsep.join([str(prefix / "bin"), unrelated, exec_path, "/usr/bin"])
+
+    assert gate.normalized_path(value).split(os.pathsep) == [
+        str(prefix.resolve() / "bin"),
+        unrelated,
+        exec_path,
+        "/usr/bin",
+    ]
+
+
+def test_git_exec_path_normalization_respects_explicit_override(
+    gate, monkeypatch, tmp_path
+):
+    prefix = tmp_path / ".venv"
+    monkeypatch.setattr(gate.sys, "prefix", str(prefix))
+    exec_path = subprocess.check_output(["git", "--exec-path"], text=True).strip()
+    value = os.pathsep.join([str(prefix / "bin"), exec_path, "/usr/bin"])
+    monkeypatch.setenv("GIT_EXEC_PATH", str(tmp_path / "custom-git"))
+
+    assert gate.normalized_path(value).split(os.pathsep) == [
+        str(prefix.resolve() / "bin"),
+        exec_path,
         "/usr/bin",
     ]
 

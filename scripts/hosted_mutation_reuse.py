@@ -20,7 +20,8 @@ TRUSTED_PATHS = (
     "scripts/local_mutation_gate.py",
     "scripts/check_mutation_score.py",
     "scripts/merge_mutation_results.py",
-    "scripts/mutation_shards.py",
+    "scripts/mutation_plan.py",
+    "scripts/run_mutation_shard.py",
     "scripts/run_mutation_testing.sh",
     "requirements-test.txt",
     "pyproject.toml",
@@ -104,6 +105,7 @@ def successful_run_uses_trusted_logic(run: dict, repo: str) -> bool:
         )
     )
     expected = {
+        "Generate mutation plan",
         *(f"Mutation testing (shard {n})" for n in range(1, 7)),
         "Mutation score",
     }

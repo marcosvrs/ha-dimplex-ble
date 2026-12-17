@@ -29,7 +29,7 @@ CI runs on every pull request, merge queue entry and push to `main`, except when
 The workflows in `.github/workflows/` define these jobs:
 
 - **Tests, strict typing, and lint** (`ci.yml`): installs `.venv` as above, runs `ruff format --check custom_components/dimplex_ble`, then runs `bash scripts/run_quality_gates.sh`
-- **Mutation testing**, six shards, and **Mutation score** (`ci.yml`): see [Shards in CI](#shards-in-ci)
+- **Generate mutation plan**, six **Mutation testing** shards, and **Mutation score** (`ci.yml`): see [Shards in CI](#shards-in-ci)
 - **Home Assistant manifest validation** (`ci.yml`): runs the hassfest action against the repository
 - **HACS integration validation** (`validate.yml`): runs the Home Assistant Community Store (HACS) action, also once a day on a schedule
 
@@ -42,7 +42,7 @@ The format check is a separate CI step: neither the pre-commit hooks nor the gat
 bash scripts/run_quality_gates.sh
 .venv/bin/python scripts/local_mutation_gate.py
 ```
-The first command checks formatting. The second runs lint, tests and coverage. The third validates the complete mutation score from the committed Git tree. The pre-push hook checks the outgoing target tree and can reuse its local preflight proof if the tree, installed environment and complete verdicts still match. It accepts one checked-out branch per push: tags and multi-ref pushes are unsupported. If it cannot identify exactly one outgoing target, it fails with an actionable message rather than silently validating `HEAD`. It also refuses an outgoing tree that differs from the checked-out runner tree. Otherwise it runs the clean full gate in a temporary snapshot when evidence is unavailable. For a dirty worktree or for investigating individual mutants, use `bash scripts/run_mutation_testing.sh`; it does not create reusable proof. Docs-only pushes skip the two full gates. Push one branch at a time.
+The first command checks formatting. The second runs lint, tests and coverage. The third validates the complete mutation score from the committed Git tree. The pre-push hook checks the outgoing target tree and can reuse its local preflight proof if the tree, installed environment and complete verdicts still match. It accepts one checked-out branch per push: tags and multi-ref pushes are unsupported. If it cannot identify exactly one outgoing target, it fails with an actionable message rather than silently validating `HEAD`. It also refuses an outgoing tree that differs from the checked-out runner tree. Otherwise it runs the clean full gate in a temporary snapshot when evidence is unavailable. For a full run on a dirty worktree, use `bash scripts/run_mutation_testing.sh`. To investigate individual mutants, use `mutmut run` directly. Neither command creates reusable proof. Docs-only pushes skip the two full gates. Push one branch at a time.
 
 ### Inside run_quality_gates.sh
 
@@ -56,7 +56,7 @@ The Ruff rules are `E`, `F`, `I`, `UP`, `B` and `ASYNC`, with line length 88 and
 
 ### Mutation testing
 
-[`scripts/run_mutation_testing.sh`](../../scripts/run_mutation_testing.sh) deletes `mutants/` and runs mutmut. An exit code of 1 (surviving mutants) does not stop the script. Without arguments it tests every mutant, then runs [`scripts/check_mutation_score.py`](../../scripts/check_mutation_score.py). That check fails when:
+[`scripts/run_mutation_testing.sh`](../../scripts/run_mutation_testing.sh) deletes `mutants/`, runs every mutant, then calls [`scripts/check_mutation_score.py`](../../scripts/check_mutation_score.py). That check fails when:
 
 - fewer than 99% of the mutants are caught (killed or timed out), excluding the confirmed equivalent mutants it lists;
 - any mutant survives that is not in that equivalent list, so a new survivor needs a test, or a one-line reason in the list when no input can tell it from the original;
@@ -66,11 +66,11 @@ The full gate requires a verdict for every mutant, whether from a clean executio
 
 #### Shards in CI
 
-CI splits the run over six parallel `mutation` jobs. Each job passes its shard's patterns to the script, which then tests only those mutants and skips the score check. [`scripts/mutation_shards.py`](../../scripts/mutation_shards.py) lists the patterns. CI waits for the slowest shard, so the shards are balanced by time, not by count: `link.py` is the slowest module per mutant, so its functions are split over three shards by the first letters of their names. The `mutation-score` job downloads the `.meta` result files of all shards, merges them with [`scripts/merge_mutation_results.py`](../../scripts/merge_mutation_results.py) and runs the score check on the merged `mutants/`.
+[`scripts/mutation_plan.py`](../../scripts/mutation_plan.py) inventories the exact mutant IDs and divides them among six workers. It uses timing estimates from a previous successful run when available; the weights affect placement, not coverage. New modules and functions do not need a shard assignment.
 
-The merge fails unless every mutant belongs to exactly one shard's patterns, has a result in exactly one shard, and every shard is present. When you add a module, or a class to `link.py`, add it to a shard in `scripts/mutation_shards.py`; the merge tells you which mutants no shard covers.
+If a shard job fails after judging any mutants, it saves those verdicts, including when result upload fails after the shard finishes. Use **Re-run failed jobs** on the same GitHub run to resume it. A checkpoint is ignored if the tree, plan, shard, runner environment, or installed dependencies don't match. Missing results still fail the shard; a checkpoint is never a passing result.
 
-The weekly scheduled run and manual dispatch run clean. For every triggered workflow, all six mutation shards run and `Mutation score` remains required; it merges the six results and fails if a shard fails or is cancelled. Hosted cross-run mutation-evidence reports are advisory only and never bypass a shard or score check.
+The `Mutation score` job validates the plan and all six result artifacts with [`scripts/merge_mutation_results.py`](../../scripts/merge_mutation_results.py). It requires exactly one terminal verdict from the assigned shard for every generated mutant. Hosted cross-run mutation-evidence reports remain advisory only; they never bypass the required score.
 
 Run the local gate on one checked-out branch at a time and push that branch by itself. The managed pre-push hook checks the outgoing branch pre-commit reports; it does not inspect the raw multi-ref push list. Tags and multi-ref pushes are outside this workflow.
 

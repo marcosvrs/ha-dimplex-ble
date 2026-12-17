@@ -149,8 +149,11 @@ def test_hosted_reuse_is_only_an_advisory_for_reviewed_same_repo_complete_report
                 {"name": f"Mutation testing (shard {shard})", "conclusion": "success"}
                 for shard in range(1, 7)
             ]
-            + [{"name": "Mutation score", "conclusion": "success"}],
-            "total_count": 0 if invalid == "incomplete-jobs" else 7,
+            + [
+                {"name": "Generate mutation plan", "conclusion": "success"},
+                {"name": "Mutation score", "conclusion": "success"},
+            ],
+            "total_count": 0 if invalid == "incomplete-jobs" else 8,
         },
     }
 
