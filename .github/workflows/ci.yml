@@ -88,16 +88,77 @@ jobs:
           REUSE_SHA: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.expected_head || github.sha }}
         run: .venv/bin/python scripts/hosted_mutation_reuse.py check "$REUSE_SHA"
 
+  mutation-plan:
+    name: Generate mutation plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          version: "0.12.23"
+      - name: Install test dependencies
+        run: |
+          uv venv --python 3.14
+          uv pip install --python .venv/bin/python -r requirements-test.txt
+      - name: Restore this run's plan on a rerun
+        id: saved-plan
+        if: ${{ github.run_attempt > 1 }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutation-plan
+          path: plan
+      - name: Fetch previous successful main timing hints
+        if: ${{ steps.saved-plan.outcome != 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Timing hints affect placement only; unavailable history is harmless.
+          if id=$(timeout 20 gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+              --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty'); \
+              then
+            if [[ -n "$id" ]]; then
+              timeout 45 gh run download "$id" --repo "$GITHUB_REPOSITORY" \
+                --pattern 'mutation-shard-*' --dir timings || true
+            fi
+          fi
+      - name: Generate a complete deterministic plan
+        if: ${{ steps.saved-plan.outcome != 'success' }}
+        run: |
+          mkdir -p plan
+          .venv/bin/python scripts/mutation_plan.py --output plan/mutation-plan.json \
+            --timings timings/
+      - name: Publish this run's plan
+        if: ${{ steps.saved-plan.outcome != 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-plan
+          path: plan/mutation-plan.json
+          if-no-files-found: error
+
   mutation:
     name: Mutation testing (shard ${{ matrix.shard }})
+    needs: mutation-plan
     runs-on: ubuntu-latest
-    # The slowest shard took up to 62 minutes; a stuck one held a runner
-    # for 2 hours (PR #37) and could have run for GitHub's default 6.
+    # Leave room to save an exact-input checkpoint before GitHub stops the job.
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6] # the shards are listed in scripts/mutation_shards.py
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,23 +177,60 @@ jobs:
         run: |
           uv venv --python 3.14
           uv pip install --python .venv/bin/python -r requirements-test.txt
-      - name: Run mutation testing for this shard
+      - name: Download this run's mutation plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutation-plan
+          path: plan
+      - name: Restore earlier checkpoints for this shard
+        id: restore-progress
+        if: ${{ github.run_attempt > 1 }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-checkpoint-${{ matrix.shard }}-*
+          path: checkpoints
+          merge-multiple: true
+      - name: Run missing mutations for this shard
+        env:
+          SHARD: ${{ matrix.shard }}
+          CHECKPOINTS_OK: ${{ steps.restore-progress.outcome == 'success' }}
         run: |
-          mapfile -t patterns < <(.venv/bin/python scripts/mutation_shards.py "${{ matrix.shard }}")
-          bash scripts/run_mutation_testing.sh "${patterns[@]}"
+          checkpoint=checkpoints/unavailable.json
+          mkdir -p checkpoints
+          if [[ "$CHECKPOINTS_OK" == true ]]; then
+            for ((attempt = GITHUB_RUN_ATTEMPT - 1; attempt >= 1; attempt--)); do
+              path="checkpoints/checkpoint-$attempt.json"
+              if [[ -f "$path" ]]; then
+                checkpoint="$path"
+                break
+              fi
+            done
+          fi
+          .venv/bin/python scripts/run_mutation_shard.py --plan plan/mutation-plan.json \
+            --shard "$SHARD" --checkpoint-in "$checkpoint" \
+            --checkpoint-out "checkpoints/checkpoint-$GITHUB_RUN_ATTEMPT.json" --deadline-seconds 4700
       - name: Record actual shard environment
         if: ${{ github.event_name == 'pull_request' }}
         continue-on-error: true
         run: .venv/bin/python scripts/hosted_mutation_reuse.py stamp
       - name: Upload shard results
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutation-shard-${{ matrix.shard }}
           path: |
-            mutants/mutmut-stats.json
             mutants/**/*.meta
             mutants/mutation-environment.json
+            mutants/mutation-plan.sha256
+          if-no-files-found: error
+          overwrite: true
+      - name: Save progress for an identical retry
+        if: ${{ failure() && hashFiles(format('checkpoints/checkpoint-{0}.json', github.run_attempt)) != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-checkpoint-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: checkpoints/checkpoint-${{ github.run_attempt }}.json
           if-no-files-found: error
 
 
@@ -166,6 +264,11 @@ jobs:
         run: |
           uv venv --python 3.14
           uv pip install --python .venv/bin/python -r requirements-test.txt
+      - name: Download this run's mutation plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutation-plan
+          path: plan
       - name: Download shard results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -173,7 +276,7 @@ jobs:
           path: shards
       - name: Merge shard results
         id: merge
-        run: .venv/bin/python scripts/merge_mutation_results.py shards/*
+        run: .venv/bin/python scripts/merge_mutation_results.py plan/mutation-plan.json shards/
       - name: Check mutation score
         run: .venv/bin/python scripts/check_mutation_score.py
       - name: Save advisory report

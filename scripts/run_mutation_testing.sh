@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Usage: run_mutation_testing.sh [mutmut-pattern...]
-# Without patterns it tests every mutant and enforces the mutation score. With
-# patterns (one CI shard) it only tests those mutants; the score is then checked
-# after the shards' results are merged (scripts/merge_mutation_results.py).
+# Run the full local mutation gate (hosted shards use run_mutation_shard.py).
 set -euo pipefail
+
+if (( $# != 0 )); then
+    echo "Use mutmut run directly to investigate individual mutations." >&2
+    exit 2
+fi
 
 if [[ ! -x .venv/bin/mutmut ]]; then
   echo "Install test dependencies first: uv pip install --python .venv/bin/python -r requirements-test.txt" >&2
@@ -14,7 +16,7 @@ fi
 # failed with "failed to collect stats", November 2026): always start fresh.
 rm -rf mutants
 # Exit code 1 means surviving mutants: the score check below decides.
-if .venv/bin/mutmut run "$@"; then
+if .venv/bin/mutmut run; then
     :
 else
     mutation_status=$?
@@ -22,10 +24,4 @@ else
         exit "$mutation_status"
     fi
 fi
-if (( $# == 0 )); then
-    .venv/bin/python scripts/check_mutation_score.py
-else
-    # mutmut also exits with 1 when its clean test run fails, having tested
-    # nothing: fail here unless every mutant of this shard has a result.
-    .venv/bin/python scripts/mutation_shards.py --verify "$@"
-fi
+.venv/bin/python scripts/check_mutation_score.py

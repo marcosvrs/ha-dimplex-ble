@@ -6,6 +6,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import shutil
 import signal
 import stat
 import subprocess
@@ -153,6 +154,42 @@ def result_valid(result: dict, key: str) -> bool:
         return False
 
 
+def normalized_path(value: str) -> str:
+    """Canonicalize the command search path used and hashed by the gate."""
+    parts = value.split(os.pathsep)
+    venv_bin = str(Path(sys.prefix).resolve() / "bin")
+    while parts and Path(parts[0]).resolve() == Path(venv_bin):
+        parts.pop(0)
+    normalized = [venv_bin, *parts]
+    if not parts:
+        return os.pathsep.join(normalized)
+
+    candidate_path = os.pathsep.join([venv_bin, *parts[1:]])
+    candidate_git = shutil.which("git", path=candidate_path)
+    if not candidate_git:
+        return os.pathsep.join(normalized)
+    # On macOS, git-core/git can be Xcode's binary while /usr/bin/git is
+    # its launcher. Ask the Git the normalized environment would run.
+    try:
+        exec_path = subprocess.check_output(
+            [candidate_git, "--exec-path"],
+            env={"PATH": candidate_path},
+            text=True,
+        ).strip()
+    except OSError, subprocess.CalledProcessError:
+        return os.pathsep.join(normalized)
+    if exec_path:
+        default = Path(exec_path).resolve()
+        override = os.environ.get("GIT_EXEC_PATH")
+        # Git exports its default in hook processes, too; preserve only an
+        # effective override or an unrelated leading directory.
+        if Path(parts[0]).resolve() == default and (
+            not override or Path(override).resolve() == default
+        ):
+            parts.pop(0)
+    return os.pathsep.join([venv_bin, *parts])
+
+
 def environment() -> dict[str, str]:
     values = {name: os.environ[name] for name in ENVIRONMENT if name in os.environ}
     values.update(PYTHONHASHSEED="0", PYTHONNOUSERSITE="1", TZ="UTC")
@@ -161,11 +198,7 @@ def environment() -> dict[str, str]:
         values.setdefault("PYTHON_CPU_COUNT", "2")
     venv = Path(sys.prefix).resolve()
     values["VIRTUAL_ENV"] = str(venv)
-    venv_bin = str(venv / "bin")
-    path = values.get("PATH", "").split(os.pathsep)
-    while path and Path(path[0]).resolve() == Path(venv_bin).resolve():
-        path.pop(0)
-    values["PATH"] = os.pathsep.join([venv_bin, *path])
+    values["PATH"] = normalized_path(values.get("PATH", ""))
     return values
 
 
